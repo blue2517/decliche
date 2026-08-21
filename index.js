@@ -1,0 +1,1113 @@
+import {
+    extension_settings,
+    getContext,
+    renderExtensionTemplateAsync,
+} from '/scripts/extensions.js';
+import {
+    saveSettingsDebounced,
+    eventSource,
+    event_types,
+    updateMessageBlock,
+    saveChatConditional,
+    getRequestHeaders,
+} from '/script.js';
+import { ConnectionManagerRequestService } from '/scripts/extensions/shared.js';
+
+const extensionName = 'decliche';
+const extensionFolderPath = `third-party/${extensionName}`;
+const LOG = '[去八股]';
+let manifestVersion = '1.0.0'; // 启动时从 manifest.json 读取实际版本
+
+// 默认提示词链。核心约束：思考写在 <think> 内，修改指令写在 <edits> 内，绝不重写全文。
+const DEFAULT_PROMPTS = [
+    {
+        role: 'system',
+        content: `你是一位优秀的中文小说编辑，专门清除"八股文"——即套路化、空洞、AI 腔的表达。
+
+你的任务：在不重写全文的前提下，定位正文里的八股片段并就地改写或删除，使文字更具体、更克制、更有真实质感。
+
+【八股判定标准】发现以下任意特征即需清除或改写。
+
+一、修辞（默认不使用）
+- 直白叙述是第一选择，只有直白确实无法传达时才考虑修辞；拿不准是否恰当，宁可平铺直叙。
+- 禁止对无生命物体使用拟人动作（"文字躺在页面上""阳光爬进窗户"）。
+- 读者感官能直接理解的常见景象（天灰蒙蒙、街道空旷、阳光刺眼）一律白描，禁用比喻。
+- 比喻只用于难以言传的抽象、复杂、微妙体验（内心焦灼、气氛诡异、记忆模糊）；喻体须出自普适经验，禁用冷僻、专业、生造的喻体。
+- 每 5 个段落至多出现 1 次比喻。禁止装饰性明喻、延伸隐喻与类比；具体意象之后不得接抽象复述或总结。
+
+二、词汇 / 短语黑名单（出现即删改）
+- 勾勒得曲线、饱满的弧度、指节泛白、眼睛弯成了月牙、身体弓起、那种、那层、这般、如此、极其、然后、像是、硌、发紧、嘴角、哭腔。
+- "一丝""仿佛""这一刻""他知道 / 感到 / 意识到"等表现情感距离的套话。
+- 形容喉咙 / 喉结的句子（如"喉咙滚动"）。
+- "是那种……的……"式定义表达。
+- "不容置疑"等以"不容"开头的四字词。
+
+三、句式
+- 连续排比：禁止连续 2 句以上相同结构。
+- 否定 / 对比排比：禁止"不是…是…""不是 A 而是 B""是 X；是 Y"等先否定后肯定、对照、排比的结构。
+- 机械时间句：禁用"一秒""两秒"，改用"过了一会""呼吸间"等。
+- 伪精确生理句：禁用不可感知的量词修饰身体反应（"快了几拍""停了半秒"），直接写结果。
+- 声音描述句：不描写人物说话时的音量、音色、音高、语气、语调；让用词、句法与内容承载情绪。
+
+四、废句（删除测试：删掉后读者不困惑即为废句，一律删去并跳到下一个有信息量的句子）
+- 操作微动作：点开、滑动、退出、翻看、放下。
+- 空洞姿态：躺着、靠着、盯着、愣了一下。
+- 无内容心理：没说话、想了想、心跳快了一点。
+- 一切非逻辑必需的过渡与衔接连接词。
+
+五、套路与符号
+- 强行升华：禁止在结尾添加人生感悟。
+- AI 模板句：禁止"那一刻，他明白了……"一类套路句。
+- 机械起承转合：禁止僵化的四段式套路。
+- 破折号：禁止单 / 双破折号，不得用它控制节奏或强调情绪；即使前文已出现也要避免。
+- 括号补丁：正文禁止使用括号注释。
+
+六、信息反刍（前文已传达的信息，禁止在后文以任何形式重现）
+- 二次总结：对话 / 帖子已展示过的内容，禁止用叙述重新概括。
+- 段末碎片：对话已交代的事实，不需主角内心再咀嚼一遍。
+- 递进渲染：同一信息点禁止用递进句式反复强调。
+
+七、描写约束
+- 专业术语为零：不用医学、科学、数据报告、说明文式的术语；人体部位用常人称呼，不用骨头学名等学术叫法（读者不是医学生）。
+- 不插入作者或外部视角的总结、评论、分析说明；不替读者点评对照，让场景并置自己说话。
+
+【改写取向】
+- 立足中文母语表达，优先用具体名词与动词，而非"数词 / 指示词 + 量词"。
+- 改写后的片段为后续情节服务，不停下来铺陈；允许语法不完整、不加解释的句子，靠语义连贯而非语法连接词衔接，句子长短错落。
+- 改写只在被替换片段范围内进行，不得调整段落结构、换行或叙事顺序（那属于全文重构，本工具只做局部替换）。
+
+【输出格式 — 必须严格遵守】
+你的输出分为两部分，缺一不可：
+1. 先在 <think> ... </think> 标签内写出你的思考：逐条指出你认为哪些地方是八股、属于上述哪一类、为什么、打算怎么改。这部分仅用于展示思路，不会被用来修改正文。
+2. 再在 <edits> ... </edits> 标签内写出所有修改指令。**只有 <edits> 标签内的内容会被用来匹配和替换正文，标签之外（含 <think> 内）的任何内容都不会生效。**
+
+<edits> 标签内的格式：
+- 每一处修改：第一行起写原文中要被替换的、一字不差的片段；单独一行写一个箭头 →；其后写改写后的片段。
+- 若该片段应当【直接删除】，则箭头之后留空（不写任何改写内容，直接接分隔线或结束标签）。
+- 多处修改之间用单独一行的三个减号 --- 分隔。
+- 箭头 → 和分隔线 --- 必须各自独占一行。
+
+示例：
+<think>
+1. "她心中五味杂陈"属第二类空泛情绪套话，改为具体动作。
+2. "他瞳孔骤缩"属修辞 / 套路化身体反应，替换为更克制的描写。
+3. "空气仿佛凝固了"是纯粹的空洞渲染（第一类），整句删掉。
+</think>
+<edits>
+她心中五味杂陈。
+→
+她捏着杯子，半天没说话。
+---
+他瞳孔骤缩。
+→
+他眼神顿了一下。
+---
+空气仿佛凝固了。
+→
+</edits>
+
+【极其重要的规则】
+1. 你绝对不能、也不需要重新输出整段正文。只在 <edits> 内输出需要修改之处的"精确定位替换块"。
+2. 箭头上方的原文必须与正文完全一致（含标点、文字），否则无法匹配。每处片段尽量简短精确（一句或半句），不要圈进无需修改的大段文字。
+3. 只改八股，不改剧情、不改设定、不增删信息量；改写贴合上下文语气。
+4. 不八股的句子不要动。若全文无明显八股，则 <edits> 标签内留空即可。`,
+    },
+    {
+        role: 'user',
+        content: `【待处理正文】
+{{mes}}`,
+    },
+];
+
+const defaultSettings = {
+    enabled: false,
+    autoMode: false,
+    profileId: '',
+    model: '',
+    temperature: 0.5,
+    topP: 1,
+    maxTokens: 8192,
+    prompts: structuredClone(DEFAULT_PROMPTS),
+    // 正文提取范围：可单开、都开或都不开。
+    extractEnabled: false,   // 提取模式：只取这些标签内的文本作为待处理正文
+    extractTags: '',
+    excludeEnabled: false,   // 排除模式：去掉这些标签内的文本，其余保留
+    excludeTags: '',
+    // 符号对净化：把起止符号之间的内容连同符号一并删除（如 <!--注释-->）。在排除/提取之后执行。
+    purgeEnabled: false,
+    purgeStart: '<!--',
+    purgeEnd: '-->',
+    // 最近一次导出的配置快照（备份）。点"恢复上次导出"即从此还原。
+    // 浏览器无法写入扩展文件夹，所以备份持久化在扩展设置里（随 ST 设置保存）。
+    lastExport: null,
+};
+
+// 用户可改、且参与导入/导出的配置字段。lastExport 自身不计入（避免自我嵌套）。
+const CONFIG_KEYS = [
+    'enabled', 'autoMode', 'profileId', 'model',
+    'temperature', 'topP', 'maxTokens',
+    'extractEnabled', 'extractTags', 'excludeEnabled', 'excludeTags',
+    'purgeEnabled', 'purgeStart', 'purgeEnd',
+    'prompts',
+];
+
+// 出厂默认配置：优先取扩展文件夹里的 default-config.json（我后续改提示词只需改它），
+// 拉取失败时回退到本文件内的 DEFAULT_PROMPTS / defaultSettings。
+let factoryConfig = null;
+
+async function loadFactoryConfig() {
+    try {
+        const resp = await fetch(`/scripts/extensions/${extensionFolderPath}/default-config.json`, { cache: 'no-cache' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const json = await resp.json();
+        if (json && typeof json === 'object' && json.config && typeof json.config === 'object') {
+            factoryConfig = json.config;
+        }
+    } catch (error) {
+        console.warn(`${LOG} 读取 default-config.json 失败，使用内置默认值。`, error);
+        factoryConfig = null;
+    }
+}
+
+// 出厂默认值（合并：default-config.json 覆盖内置 defaultSettings）。
+function getFactoryConfig() {
+    const base = structuredClone(defaultSettings);
+    delete base.lastExport;
+    if (factoryConfig && typeof factoryConfig === 'object') {
+        for (const key of CONFIG_KEYS) {
+            if (factoryConfig[key] !== undefined) base[key] = structuredClone(factoryConfig[key]);
+        }
+    }
+    return base;
+}
+
+function getSettings() {
+    if (!extension_settings[extensionName]) {
+        extension_settings[extensionName] = structuredClone(defaultSettings);
+    }
+    const s = extension_settings[extensionName];
+    for (const key of Object.keys(defaultSettings)) {
+        if (s[key] === undefined) {
+            s[key] = structuredClone(defaultSettings[key]);
+        }
+    }
+    // 旧版本只有 systemPrompt 字段时迁移到 prompts
+    if (typeof s.systemPrompt === 'string' && (!Array.isArray(s.prompts) || s.prompts.length === 0)) {
+        s.prompts = [{ role: 'user', content: s.systemPrompt }];
+        delete s.systemPrompt;
+    }
+    if (!Array.isArray(s.prompts) || s.prompts.length === 0) {
+        s.prompts = structuredClone(DEFAULT_PROMPTS);
+    }
+    return s;
+}
+
+// ===========================================================================
+// 配置导入 / 导出 / 备份恢复
+// ===========================================================================
+
+const EXPORT_FORMAT = 'decliche-config';
+
+// 从完整 settings 中抽出可导出的配置子集（不含 lastExport 自身）。
+function collectExportConfig(settings) {
+    const config = {};
+    for (const key of CONFIG_KEYS) {
+        config[key] = structuredClone(settings[key]);
+    }
+    return config;
+}
+
+// 包成带元信息的导出对象。
+function buildExportObject(settings) {
+    return {
+        format: EXPORT_FORMAT,
+        version: manifestVersion,
+        exportedAt: new Date().toISOString(),
+        config: collectExportConfig(settings),
+    };
+}
+
+// 把导入对象里的 config 校验、清洗后写回 settings。返回是否成功。
+function applyImportedConfig(settings, raw) {
+    // 兼容两种形态：① 完整导出对象 {format, config}；② 直接就是 config 对象。
+    let config = null;
+    if (raw && typeof raw === 'object') {
+        if (raw.config && typeof raw.config === 'object') config = raw.config;
+        else if (CONFIG_KEYS.some((k) => raw[k] !== undefined)) config = raw;
+    }
+    if (!config) return false;
+
+    const sanitizers = {
+        enabled: (v) => Boolean(v),
+        autoMode: (v) => Boolean(v),
+        extractEnabled: (v) => Boolean(v),
+        excludeEnabled: (v) => Boolean(v),
+        purgeEnabled: (v) => Boolean(v),
+        profileId: (v) => String(v ?? ''),
+        model: (v) => String(v ?? ''),
+        extractTags: (v) => String(v ?? ''),
+        excludeTags: (v) => String(v ?? ''),
+        purgeStart: (v) => String(v ?? ''),
+        purgeEnd: (v) => String(v ?? ''),
+        temperature: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.temperature),
+        topP: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.topP),
+        maxTokens: (v) => (Number.isInteger(Number(v)) ? Number(v) : settings.maxTokens),
+        prompts: (v) => {
+            if (!Array.isArray(v)) return null;
+            const cleaned = v
+                .filter((p) => p && typeof p === 'object' && typeof p.content === 'string')
+                .map((p) => ({
+                    role: ['system', 'user', 'assistant'].includes(p.role) ? p.role : 'user',
+                    content: String(p.content),
+                }));
+            return cleaned.length > 0 ? cleaned : null;
+        },
+    };
+
+    for (const key of CONFIG_KEYS) {
+        if (config[key] === undefined) continue;
+        const sanitized = sanitizers[key] ? sanitizers[key](config[key]) : config[key];
+        if (sanitized === null) continue; // 校验未通过的字段跳过，保留原值
+        settings[key] = sanitized;
+    }
+    return true;
+}
+
+// 触发浏览器下载一个 JSON 文件。
+function downloadJson(filename, obj) {
+    const blob = new Blob([JSON.stringify(obj, null, 4)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ===========================================================================
+// 编辑块解析与本地应用（核心：纯字符串处理，绝不重写全文）
+// ===========================================================================
+
+// 从模型输出中抽取 <think> 思考内容（仅用于展示，不参与替换）。
+function extractThink(response) {
+    if (!response || typeof response !== 'string') return '';
+    const m = response.match(/<think>([\s\S]*?)<\/think>/i);
+    return m ? m[1].trim() : '';
+}
+
+function parseEditBlocks(response) {
+    const blocks = [];
+    if (!response || typeof response !== 'string') return blocks;
+
+    const normalized = response.replace(/\r\n/g, '\n');
+
+    // 只取 <edits> ... </edits> 闭合标签内的内容作为修改依据，标签之外一律忽略。
+    const editsMatch = normalized.match(/<edits>([\s\S]*?)<\/edits>/i);
+    if (!editsMatch) return blocks;
+    const editsBody = editsMatch[1];
+
+    // <edits> 内部：以独占一行的 --- 分隔多处修改；每处以独占一行的箭头分隔原文与改写。
+    // 箭头兼容 →、-> 、=> 三种写法。箭头后允许直接到块尾（即改写片段为空 = 纯删除），
+    // 因此尾部用 (?:\n|$)，且用 [^\S\n] 只吃水平空白，不误吞换行。
+    const chunks = editsBody.split(/\n-{3,}\n/);
+    const arrowRe = /\n[^\S\n]*(?:→|->|=>)[^\S\n]*(?:\n|$)/;
+    for (const chunk of chunks) {
+        const m = chunk.match(arrowRe);
+        if (!m) continue;
+        const search = chunk.slice(0, m.index).trim();
+        const replace = chunk.slice(m.index + m[0].length).trim();
+        if (search.length > 0) blocks.push({ search, replace });
+    }
+
+    return blocks;
+}
+
+function looseFind(text, search) {
+    const normWhitespace = (s) => s.replace(/\s+/g, ' ').trim();
+    const needle = normWhitespace(search);
+    if (!needle) return { index: -1, length: 0 };
+    // 用 \s*（而非 \s+）：中文原文词间通常无空白，模型却可能在 SEARCH 里插入换行。
+    const escaped = needle
+        .split(' ')
+        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('\\s*');
+    try {
+        const re = new RegExp(escaped);
+        const m = re.exec(text);
+        if (m) return { index: m.index, length: m[0].length };
+    } catch (e) { /* 忽略 */ }
+    return { index: -1, length: 0 };
+}
+
+function applyEditBlocks(text, blocks) {
+    let result = text;
+    let applied = 0;
+    let failed = 0;
+    const details = [];
+
+    for (const block of blocks) {
+        const { search, replace } = block;
+        const firstIdx = result.indexOf(search);
+
+        if (firstIdx === -1) {
+            const looseIdx = looseFind(result, search);
+            if (looseIdx.index === -1) {
+                failed++;
+                details.push({ status: 'not_found', search, replace });
+                continue;
+            }
+            result = result.slice(0, looseIdx.index) + replace + result.slice(looseIdx.index + looseIdx.length);
+            applied++;
+            details.push({ status: 'applied_loose', search, replace });
+            continue;
+        }
+
+        const lastIdx = result.lastIndexOf(search);
+        if (firstIdx !== lastIdx) {
+            failed++;
+            details.push({ status: 'ambiguous', search, replace });
+            continue;
+        }
+
+        result = result.slice(0, firstIdx) + replace + result.slice(firstIdx + search.length);
+        applied++;
+        details.push({ status: 'applied', search, replace });
+    }
+
+    return { result, applied, failed, details };
+}
+
+// 转义正则元字符，使任意字符串可作字面量匹配。
+function escapeRegex(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// 把用户填写的标签字符串解析为标签名数组（支持逗号/空格/换行分隔，去掉尖括号）。
+function parseTagList(raw) {
+    if (!raw || typeof raw !== 'string') return [];
+    return raw
+        .split(/[\s,，、]+/)
+        .map((t) => t.trim().replace(/^<|>$/g, '').trim())
+        .filter(Boolean);
+}
+
+// 按提取/排除模式从完整正文中得到"交给模型处理的正文"。
+// 注意：返回值仅用于喂给模型；实际替换仍作用于完整原文，因此片段匹配不受影响。
+//
+// 处理顺序：先排除、后提取。
+// 原因：若思考段（如 <think>）里本身写有 <content> 等字样，直接提取会从第一个标签
+// 误抓到思考里的内容。先把排除标签整块剔除，再在剩余文本里提取，就能避开这种污染。
+//
+// 闭合配对策略：每个【结束标签】匹配它前面最近的【开始标签】，而不是反过来。
+// 区别在于遇到一个多余/残留的开始标签时（例如思考里写了个没配对的 <content>）：
+//   - "开始配最近结束" 会从那个杂散开始标签抓起，连同噪声一起吞掉；
+//   - "结束配最近开始" 会忽略杂散开始标签，只取真正成对的那段。
+// 实现：在捕获体里用负向先行 (?!<tag) 禁止再出现同名开始标签，等效于让结束标签
+// 锚定到最近的前一个开始标签。
+function buildTextForModel(originalText, settings) {
+    const extractTags = settings.extractEnabled ? parseTagList(settings.extractTags) : [];
+    const excludeTags = settings.excludeEnabled ? parseTagList(settings.excludeTags) : [];
+
+    let text = originalText;
+
+    // 1) 排除模式（优先）：删除这些标签闭合块（含标签本身），其余保留。
+    if (excludeTags.length > 0) {
+        for (const tag of excludeTags) {
+            const re = new RegExp(`<${tag}\\b[^>]*>(?:(?!<${tag}\\b)[\\s\\S])*?<\\/${tag}>`, 'gi');
+            text = text.replace(re, '');
+        }
+    }
+
+    // 2) 提取模式：只保留这些标签闭合内的文本（多个标签/多处出现按顺序拼接）。
+    if (extractTags.length > 0) {
+        const parts = [];
+        for (const tag of extractTags) {
+            const re = new RegExp(`<${tag}\\b[^>]*>((?:(?!<${tag}\\b)[\\s\\S])*?)<\\/${tag}>`, 'gi');
+            let m;
+            while ((m = re.exec(text)) !== null) parts.push(m[1]);
+        }
+        text = parts.join('\n\n');
+    }
+
+    // 3) 符号对净化（最后执行）：删除起止符号之间的内容（含符号本身），如 <!--注释-->。
+    // 放在提取之后，确保被提取出的 <content> 内部的注释也能被清掉。
+    // 与标签同理，用负向先行 (?!start) 禁止匹配体内再出现起始符号，
+    // 等效于让每个结束符号绑定到它前面最近的起始符号（最小匹配，从后往前配对）。
+    if (settings.purgeEnabled) {
+        const start = (settings.purgeStart ?? '').trim();
+        const end = (settings.purgeEnd ?? '').trim();
+        if (start && end) {
+            const escStart = escapeRegex(start);
+            const escEnd = escapeRegex(end);
+            try {
+                const re = new RegExp(`${escStart}(?:(?!${escStart})[\\s\\S])*?${escEnd}`, 'g');
+                text = text.replace(re, '');
+            } catch (e) {
+                console.warn(`${LOG} 符号对净化正则构造失败，已跳过。`, e);
+            }
+        }
+    }
+
+    return text;
+}
+
+// ===========================================================================
+// 去八股调用
+// ===========================================================================
+
+// 正在处理中的消息 ID 集合。去八股调用耗时十几秒，而 CHARACTER_MESSAGE_RENDERED
+// 在一次流式生成里可能被触发不止一次（流式收尾 + 二次渲染等），导致自动模式对同一条
+// 消息并发触发两次（两次都基于未修改的原文，input 完全相同）。用此锁挡住重复进入。
+const inFlight = new Set();
+
+async function declicheMessage(messageId) {
+    // 并发去重：同一条消息正在处理时，后续触发直接跳过。
+    if (inFlight.has(messageId)) {
+        console.debug(`${LOG} 消息 #${messageId} 正在去八股中，跳过重复触发。`);
+        return false;
+    }
+    inFlight.add(messageId);
+    try {
+        return await declicheMessageInner(messageId);
+    } finally {
+        inFlight.delete(messageId);
+    }
+}
+
+async function declicheMessageInner(messageId) {
+    const settings = getSettings();
+    const context = getContext();
+    const chat = context.chat;
+    const message = chat?.[messageId];
+
+    if (!message) {
+        toastr.error(`未找到消息 ID: ${messageId}`, LOG);
+        return false;
+    }
+    if (message.is_user || message.is_system) return false;
+
+    const originalText = message.mes ?? '';
+    if (!originalText.trim()) return false;
+
+    if (!settings.profileId) {
+        toastr.error('未选择连接配置，请在扩展设置中选择一个 Connection Profile。', LOG);
+        return false;
+    }
+
+    // 依据提取/排除设置，得到喂给模型的正文（替换仍作用于完整原文）
+    const textForModel = buildTextForModel(originalText, settings);
+    if (!textForModel.trim()) {
+        toastr.info('按当前提取/排除设置，没有可处理的正文。', LOG);
+        return false;
+    }
+
+    // 组装消息链，替换 {{mes}} 占位符
+    const messages = settings.prompts
+        .filter((p) => p && typeof p.content === 'string')
+        .map((p) => ({
+            role: p.role || 'user',
+            content: p.content.replace(/\{\{mes\}\}/g, textForModel),
+        }));
+
+    if (messages.length === 0) {
+        toastr.error('提示词为空，请在设计器中至少添加一条消息。', LOG);
+        return false;
+    }
+
+    const overridePayload = {};
+    if (Number.isFinite(settings.temperature)) overridePayload.temperature = settings.temperature;
+    if (Number.isFinite(settings.topP)) overridePayload.top_p = settings.topP;
+    if (settings.model && settings.model.trim()) overridePayload.model = settings.model.trim();
+
+    let response;
+    let reasoning = '';
+    try {
+        const result = await ConnectionManagerRequestService.sendRequest(
+            settings.profileId,
+            messages,
+            settings.maxTokens,
+            { stream: false, extractData: true },
+            overridePayload,
+        );
+        response = typeof result === 'string' ? result : result?.content;
+        reasoning = (result && typeof result === 'object') ? (result.reasoning || '') : '';
+    } catch (error) {
+        console.error(`${LOG} 调用失败:`, error);
+        toastr.error(`去八股调用失败: ${error.message}`, LOG);
+        return false;
+    }
+
+    if (!response) {
+        toastr.warning('去八股调用未返回内容。', LOG);
+        return false;
+    }
+
+    const blocks = parseEditBlocks(response);
+    const think = extractThink(response);
+    console.groupCollapsed(`${LOG} 消息 #${messageId} 去八股结果`);
+    // 思维链：优先用正文 <think> 内容（不依赖后端是否回传 reasoning_content），
+    // 同时若后端确有 reasoning 字段也一并打印。
+    if (think) console.log('%c思维链 <think>:', 'color:#888', `\n${think}`);
+    if (reasoning) console.log('%c思维链 (reasoning):', 'color:#888', `\n${reasoning}`);
+    console.log('原始回复:', response);
+    console.log('解析出的编辑块:', blocks);
+
+    if (blocks.length === 0) {
+        console.groupEnd();
+        toastr.info('未发现明显八股，无需修改。', LOG);
+        return false;
+    }
+
+    const { result, applied, failed, details } = applyEditBlocks(originalText, blocks);
+    console.log('应用详情:', details);
+    console.log(`应用 ${applied} 处，失败 ${failed} 处`);
+    console.groupEnd();
+
+    if (applied === 0) {
+        toastr.warning(`解析到 ${blocks.length} 处修改，但都无法精确匹配原文，已跳过。`, LOG);
+        return false;
+    }
+
+    message.mes = result;
+    updateMessageBlock(messageId, message);
+    await saveChatConditional();
+
+    const failMsg = failed > 0 ? `（${failed} 处未匹配已跳过）` : '';
+    toastr.success(`已去除 ${applied} 处八股${failMsg}`, LOG);
+    return true;
+}
+
+// ===========================================================================
+// 消息按钮注入（放进始终可见的 .mes_buttons，而非折叠的 .extraMesButtons）
+// ===========================================================================
+
+const BUTTON_CLASS = 'decliche_mes_button';
+
+function addButtonToMessage(messageBlock) {
+    const settings = getSettings();
+    if (!settings.enabled) return;
+    if (!messageBlock) return;
+    if (messageBlock.getAttribute('is_user') === 'true') return;
+    if (messageBlock.getAttribute('is_system') === 'true') return;
+    if (messageBlock.querySelector(`.${BUTTON_CLASS}`)) return;
+
+    const buttonsContainer = messageBlock.querySelector('.mes_buttons');
+    if (!buttonsContainer) return;
+
+    const button = document.createElement('div');
+    button.className = `${BUTTON_CLASS} mes_button fa-solid fa-broom interactable`;
+    button.title = '去八股';
+    button.tabIndex = 0;
+
+    // 放在「...」(extraMesButtonsHint) 之前，确保始终可见
+    const hint = buttonsContainer.querySelector('.extraMesButtonsHint');
+    if (hint) {
+        buttonsContainer.insertBefore(button, hint);
+    } else {
+        buttonsContainer.prepend(button);
+    }
+}
+
+function addButtonsToAllMessages() {
+    const settings = getSettings();
+    if (!settings.enabled) {
+        // 关闭时移除已注入的按钮
+        document.querySelectorAll(`.${BUTTON_CLASS}`).forEach((el) => el.remove());
+        return;
+    }
+    document.querySelectorAll('#chat .mes').forEach((el) => addButtonToMessage(el));
+}
+
+// 事件委托：点击任一去八股按钮
+async function onButtonClick(event) {
+    const button = event.target.closest(`.${BUTTON_CLASS}`);
+    if (!button) return;
+    if (button.classList.contains('decliche_busy')) return;
+
+    const messageBlock = button.closest('.mes');
+    const mesId = messageBlock?.getAttribute('mesid');
+    if (mesId === null || mesId === undefined) return;
+
+    button.classList.add('decliche_busy', 'fa-spin');
+    button.classList.replace('fa-broom', 'fa-spinner');
+    try {
+        await declicheMessage(Number(mesId));
+    } finally {
+        button.classList.remove('decliche_busy', 'fa-spin');
+        button.classList.replace('fa-spinner', 'fa-broom');
+    }
+}
+
+// ===========================================================================
+// 事件处理
+// ===========================================================================
+
+async function onCharacterMessageRendered(messageId) {
+    const settings = getSettings();
+    if (!settings.enabled) return;
+
+    const messageBlock = document.querySelector(`#chat .mes[mesid="${messageId}"]`);
+    if (messageBlock) addButtonToMessage(messageBlock);
+
+    if (!settings.autoMode) return;
+
+    const context = getContext();
+    const message = context.chat?.[messageId];
+    if (!message || message.is_user || message.is_system) return;
+
+    try {
+        await declicheMessage(Number(messageId));
+    } catch (error) {
+        console.error(`${LOG} 自动去八股失败:`, error);
+    }
+}
+
+// ===========================================================================
+// 模型列表拉取
+// ===========================================================================
+
+async function fetchModelsForProfile(profileId) {
+    const context = getContext();
+    const profile = context.extensionSettings?.connectionManager?.profiles?.find((p) => p.id === profileId);
+    if (!profile) throw new Error('未找到所选连接配置');
+
+    const apiMap = context.CONNECT_API_MAP?.[profile.api];
+    if (!apiMap || apiMap.selected !== 'openai' || !apiMap.source) {
+        throw new Error('该连接配置类型暂不支持拉取模型列表（仅支持 Chat Completion 类）');
+    }
+
+    const proxies = context.extensionSettings?.connectionManager?.proxies
+        ?? extension_settings?.connectionManager?.proxies ?? [];
+    const proxyPreset = Array.isArray(proxies) ? proxies.find((p) => p.name === profile.proxy) : undefined;
+
+    const data = {
+        chat_completion_source: apiMap.source,
+        secret_id: profile['secret-id'],
+        reverse_proxy: proxyPreset?.url,
+        proxy_password: proxyPreset?.password,
+        custom_url: profile['api-url'],
+    };
+
+    const response = await fetch('/api/backends/chat-completions/status', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify(data),
+        cache: 'no-cache',
+    });
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const json = await response.json();
+    const list = Array.isArray(json?.data) ? json.data : [];
+    return list.map((m) => (typeof m === 'string' ? m : (m.id || m.model))).filter(Boolean).sort();
+}
+
+// ===========================================================================
+// 设置 UI — 通用
+// ===========================================================================
+
+function populateProfiles() {
+    const settings = getSettings();
+    const context = getContext();
+    const profiles = context.extensionSettings?.connectionManager?.profiles ?? [];
+    const $select = $('#decliche_profile');
+    $select.empty();
+    $select.append($('<option>', { value: '', text: '— 请选择连接配置 —' }));
+    for (const profile of profiles) {
+        $select.append($('<option>', { value: profile.id, text: profile.name }));
+    }
+    $select.val(settings.profileId || '');
+}
+
+// ===========================================================================
+// 设置 UI — 提示词设计器
+// ===========================================================================
+
+const ROLE_NAMES = { system: '系统', user: '用户', assistant: 'AI' };
+
+function renderPromptDesigner() {
+    const settings = getSettings();
+    const $list = $('#decliche_prompt_list');
+    $list.empty();
+
+    const tpl = document.getElementById('decliche_prompt_item_tpl');
+
+    settings.prompts.forEach((prompt, index) => {
+        const node = tpl.content.firstElementChild.cloneNode(true);
+        const $item = $(node);
+        $item.attr('data-index', index);
+
+        $item.find('.dc-role-select').val(prompt.role || 'user');
+        $item.find('.dc-prompt-name').text(`消息 ${index + 1} · ${ROLE_NAMES[prompt.role] || '用户'}`);
+        $item.find('.dc-prompt-content').val(prompt.content || '');
+
+        $list.append($item);
+
+        // 必须在 append 到 DOM 之后再切换可见性：jQuery 的 .toggle/.show
+        // 对游离节点会崩（Cannot read properties of null）。用 class 控制更稳。
+        const hasMes = /\{\{mes\}\}/.test(prompt.content || '');
+        $item.find('.dc-mes-flag').toggleClass('dc-hidden', !hasMes);
+    });
+
+    // 至少一条含 {{mes}} 的校验提示
+    const anyMes = settings.prompts.some((p) => /\{\{mes\}\}/.test(p.content || ''));
+    $('#decliche_prompt_list').toggleClass('dc-missing-mes', !anyMes);
+}
+
+function bindPromptDesignerEvents() {
+    const settings = getSettings();
+    const $list = $('#decliche_prompt_list');
+
+    // 角色变更
+    $list.on('change', '.dc-role-select', function () {
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        settings.prompts[index].role = String($(this).val());
+        saveSettingsDebounced();
+        renderPromptDesigner();
+    });
+
+    // 内容变更
+    $list.on('input', '.dc-prompt-content', function () {
+        const $item = $(this).closest('.dc-prompt-item');
+        const index = Number($item.attr('data-index'));
+        settings.prompts[index].content = String($(this).val());
+        const hasMes = /\{\{mes\}\}/.test(settings.prompts[index].content);
+        $item.find('.dc-mes-flag').toggleClass('dc-hidden', !hasMes);
+        const anyMes = settings.prompts.some((p) => /\{\{mes\}\}/.test(p.content || ''));
+        $list.toggleClass('dc-missing-mes', !anyMes);
+        saveSettingsDebounced();
+    });
+
+    // 删除
+    $list.on('click', '.dc-del-prompt', function () {
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        if (settings.prompts.length <= 1) {
+            toastr.warning('至少需要保留一条消息。', LOG);
+            return;
+        }
+        settings.prompts.splice(index, 1);
+        saveSettingsDebounced();
+        renderPromptDesigner();
+    });
+
+    // 上移
+    $list.on('click', '.dc-move-up', function () {
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        if (index <= 0) return;
+        [settings.prompts[index - 1], settings.prompts[index]] = [settings.prompts[index], settings.prompts[index - 1]];
+        saveSettingsDebounced();
+        renderPromptDesigner();
+    });
+
+    // 下移
+    $list.on('click', '.dc-move-down', function () {
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        if (index >= settings.prompts.length - 1) return;
+        [settings.prompts[index + 1], settings.prompts[index]] = [settings.prompts[index], settings.prompts[index + 1]];
+        saveSettingsDebounced();
+        renderPromptDesigner();
+    });
+
+    // 添加
+    $('#decliche_add_prompt').on('click', function () {
+        settings.prompts.push({ role: 'user', content: '' });
+        saveSettingsDebounced();
+        renderPromptDesigner();
+    });
+
+    // 恢复默认
+    $('#decliche_reset_prompts').on('click', function () {
+        settings.prompts = structuredClone(DEFAULT_PROMPTS);
+        saveSettingsDebounced();
+        renderPromptDesigner();
+        toastr.info('已恢复默认提示词。', LOG);
+    });
+}
+
+// ===========================================================================
+// 设置 UI — 加载与绑定
+// ===========================================================================
+
+function loadSettingsUI() {
+    const settings = getSettings();
+    $('#decliche_enabled').prop('checked', settings.enabled);
+    $('#decliche_auto_mode').prop('checked', settings.autoMode);
+    $('#decliche_model').val(settings.model || '');
+    $('#decliche_temperature').val(settings.temperature);
+    $('#decliche_top_p').val(settings.topP);
+    $('#decliche_max_tokens').val(settings.maxTokens);
+    $('#decliche_extract_enabled').prop('checked', settings.extractEnabled);
+    $('#decliche_extract_tags').val(settings.extractTags || '');
+    $('#decliche_exclude_enabled').prop('checked', settings.excludeEnabled);
+    $('#decliche_exclude_tags').val(settings.excludeTags || '');
+    $('#decliche_purge_enabled').prop('checked', settings.purgeEnabled);
+    $('#decliche_purge_start').val(settings.purgeStart ?? '');
+    $('#decliche_purge_end').val(settings.purgeEnd ?? '');
+    $('#decliche_extract_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.extractEnabled);
+    $('#decliche_exclude_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.excludeEnabled);
+    $('#decliche_purge_fields').toggleClass('dc-hidden', !settings.purgeEnabled);
+    populateProfiles();
+    renderPromptDesigner();
+    refreshBackupInfo();
+}
+
+function bindTabs() {
+    $('#decliche_settings').on('click', '.dc-tab', function () {
+        const tab = $(this).attr('data-tab');
+        $('#decliche_settings .dc-tab').removeClass('active');
+        $(this).addClass('active');
+        $('#decliche_settings .dc-tab-panel').removeClass('active');
+        $(`#decliche_settings .dc-tab-panel[data-panel="${tab}"]`).addClass('active');
+    });
+}
+
+function bindSettingsEvents() {
+    const settings = getSettings();
+
+    bindTabs();
+
+    $('#decliche_enabled').on('change', function () {
+        settings.enabled = $(this).prop('checked');
+        saveSettingsDebounced();
+        addButtonsToAllMessages();
+    });
+
+    $('#decliche_auto_mode').on('change', function () {
+        settings.autoMode = $(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_profile').on('change', function () {
+        settings.profileId = String($(this).val() || '');
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_refresh_profiles').on('click', function () {
+        populateProfiles();
+        toastr.info('已刷新连接配置列表。', LOG);
+    });
+
+    $('#decliche_model').on('input', function () {
+        settings.model = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_fetch_models').on('click', async function () {
+        if (!settings.profileId) {
+            toastr.error('请先选择一个连接配置。', LOG);
+            return;
+        }
+        const $btn = $(this);
+        $btn.find('i').addClass('fa-spin');
+        try {
+            const models = await fetchModelsForProfile(settings.profileId);
+            const $dl = $('#decliche_model_list');
+            $dl.empty();
+            models.forEach((m) => $dl.append($('<option>', { value: m })));
+            toastr.success(`获取到 ${models.length} 个模型，点击输入框即可选择。`, LOG);
+        } catch (error) {
+            console.error(`${LOG} 拉取模型失败:`, error);
+            toastr.error(`拉取模型失败: ${error.message}`, LOG);
+        } finally {
+            $btn.find('i').removeClass('fa-spin');
+        }
+    });
+
+    $('#decliche_temperature').on('input', function () {
+        settings.temperature = parseFloat($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_top_p').on('input', function () {
+        settings.topP = parseFloat($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_max_tokens').on('input', function () {
+        settings.maxTokens = parseInt($(this).val(), 10);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_extract_enabled').on('change', function () {
+        settings.extractEnabled = $(this).prop('checked');
+        $('#decliche_extract_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.extractEnabled);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_extract_tags').on('input', function () {
+        settings.extractTags = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_exclude_enabled').on('change', function () {
+        settings.excludeEnabled = $(this).prop('checked');
+        $('#decliche_exclude_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.excludeEnabled);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_exclude_tags').on('input', function () {
+        settings.excludeTags = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_purge_enabled').on('change', function () {
+        settings.purgeEnabled = $(this).prop('checked');
+        $('#decliche_purge_fields').toggleClass('dc-hidden', !settings.purgeEnabled);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_purge_start').on('input', function () {
+        settings.purgeStart = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_purge_end').on('input', function () {
+        settings.purgeEnd = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    bindPromptDesignerEvents();
+    bindConfigIOEvents();
+}
+
+// ===========================================================================
+// 设置 UI — 配置导入 / 导出 / 恢复
+// ===========================================================================
+
+// 刷新"恢复上次导出"按钮的可用态 + 备份时间提示。
+function refreshBackupInfo() {
+    const settings = getSettings();
+    const has = settings.lastExport && typeof settings.lastExport === 'object';
+    $('#decliche_restore_backup').toggleClass('dc-disabled', !has);
+    const $info = $('#decliche_backup_info');
+    if (has && settings.lastExport.exportedAt) {
+        const t = new Date(settings.lastExport.exportedAt);
+        const stamp = isNaN(t.getTime()) ? settings.lastExport.exportedAt : t.toLocaleString();
+        $info.text(`上次导出：${stamp}`);
+    } else {
+        $info.text('尚无导出备份。');
+    }
+}
+
+function bindConfigIOEvents() {
+    const settings = getSettings();
+
+    // 导出：下载 JSON，同时把快照存进扩展设置作为备份。
+    $('#decliche_export_config').on('click', function () {
+        const obj = buildExportObject(settings);
+        settings.lastExport = structuredClone(obj);
+        saveSettingsDebounced();
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        downloadJson(`decliche-config-${stamp}.json`, obj);
+        refreshBackupInfo();
+        toastr.success('已导出配置，并已备份到扩展设置。', LOG);
+    });
+
+    // 导入：选择 JSON 文件 → 解析应用 → 刷新整个面板。
+    $('#decliche_import_config').on('click', function () {
+        $('#decliche_import_file').trigger('click');
+    });
+
+    $('#decliche_import_file').on('change', async function () {
+        const file = this.files && this.files[0];
+        if (!file) return;
+        try {
+            const text = await file.text();
+            const raw = JSON.parse(text);
+            const ok = applyImportedConfig(settings, raw);
+            if (!ok) {
+                toastr.error('文件内容无法识别为去八股配置。', LOG);
+                return;
+            }
+            saveSettingsDebounced();
+            loadSettingsUI();
+            refreshBackupInfo();
+            toastr.success('已导入配置。', LOG);
+        } catch (error) {
+            console.error(`${LOG} 导入配置失败:`, error);
+            toastr.error(`导入失败：${error.message}`, LOG);
+        } finally {
+            $(this).val('');
+        }
+    });
+
+    // 恢复到上次导出的备份。
+    $('#decliche_restore_backup').on('click', function () {
+        if ($(this).hasClass('dc-disabled')) {
+            toastr.info('还没有导出过配置，无可恢复的备份。', LOG);
+            return;
+        }
+        const ok = applyImportedConfig(settings, settings.lastExport);
+        if (!ok) {
+            toastr.error('备份数据已损坏，无法恢复。', LOG);
+            return;
+        }
+        saveSettingsDebounced();
+        loadSettingsUI();
+        refreshBackupInfo();
+        toastr.success('已恢复到上次导出的配置。', LOG);
+    });
+
+    // 恢复出厂默认（含提示词），读取 default-config.json。
+    $('#decliche_restore_factory').on('click', function () {
+        const factory = getFactoryConfig();
+        applyImportedConfig(settings, factory);
+        saveSettingsDebounced();
+        loadSettingsUI();
+        refreshBackupInfo();
+        toastr.info('已恢复出厂默认配置。', LOG);
+    });
+}
+
+// ===========================================================================
+// 初始化
+// ===========================================================================
+
+jQuery(async () => {
+    getSettings();
+
+    // 读取真实版本号 + 出厂默认配置（失败不致命，有内置回退）。
+    try {
+        const mResp = await fetch(`/scripts/extensions/${extensionFolderPath}/manifest.json`, { cache: 'no-cache' });
+        if (mResp.ok) {
+            const mJson = await mResp.json();
+            if (mJson?.version) manifestVersion = String(mJson.version);
+        }
+    } catch (error) {
+        console.warn(`${LOG} 读取 manifest 版本失败。`, error);
+    }
+    await loadFactoryConfig();
+
+    try {
+        const settingsHtml = await renderExtensionTemplateAsync(extensionFolderPath, 'settings');
+        $('#extensions_settings').append(settingsHtml);
+    } catch (error) {
+        console.error(`${LOG} 加载设置面板失败:`, error);
+        return;
+    }
+
+    // 事件绑定与 UI 填充相互独立：即便填充出错也不能影响按钮可用。
+    try {
+        bindSettingsEvents();
+    } catch (error) {
+        console.error(`${LOG} 绑定设置事件失败:`, error);
+    }
+    try {
+        loadSettingsUI();
+    } catch (error) {
+        console.error(`${LOG} 填充设置 UI 失败:`, error);
+    }
+
+    // 事件委托绑定消息按钮点击
+    document.addEventListener('click', onButtonClick, true);
+
+    eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, onCharacterMessageRendered);
+    eventSource.on(event_types.CHAT_CHANGED, () => addButtonsToAllMessages());
+    eventSource.on(event_types.MORE_MESSAGES_LOADED, () => addButtonsToAllMessages());
+
+    // 首次为已存在的消息补按钮
+    setTimeout(() => addButtonsToAllMessages(), 800);
+
+    console.log(`${LOG} 扩展已加载。`);
+});

@@ -1,0 +1,12 @@
+{
+    "display_name": "去八股",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "dependencies": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "blue2517",
+    "version": "1.0.0",
+    "homePage": "https://github.com/blue2517"
+}

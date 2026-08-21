@@ -1,0 +1,400 @@
+/* ====================== 去八股扩展设置面板 ====================== */
+
+#decliche_settings {
+    --dc-radius: 10px;
+    --dc-gap: 10px;
+    --dc-accent: var(--SmartThemeQuoteColor, #6c8cff);
+    --dc-border: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    --dc-bg-soft: rgba(255, 255, 255, 0.04);
+}
+
+#decliche_settings .inline-drawer-content {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dc-gap);
+    padding-top: 6px;
+}
+
+#decliche_settings .dc-intro {
+    font-size: 0.85em;
+    line-height: 1.5;
+    opacity: 0.85;
+    padding: 8px 10px;
+    border-left: 3px solid var(--dc-accent);
+    background: var(--dc-bg-soft);
+    border-radius: 0 var(--dc-radius) var(--dc-radius) 0;
+}
+
+/* ---------- TAB 导航 ---------- */
+#decliche_settings .dc-tabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid var(--dc-border);
+    margin-bottom: 2px;
+}
+
+#decliche_settings .dc-tab {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    cursor: pointer;
+    font-size: 0.85em;
+    font-weight: 600;
+    opacity: 0.6;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: var(--dc-radius) var(--dc-radius) 0 0;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+    user-select: none;
+}
+
+#decliche_settings .dc-tab:hover {
+    opacity: 0.85;
+    background: var(--dc-bg-soft);
+}
+
+#decliche_settings .dc-tab.active {
+    opacity: 1;
+    color: var(--dc-accent);
+    background: var(--dc-bg-soft);
+    border-color: var(--dc-border);
+    border-bottom: 2px solid var(--dc-accent);
+}
+
+#decliche_settings .dc-tab i {
+    width: 14px;
+    text-align: center;
+}
+
+/* ---------- TAB 面板 ---------- */
+#decliche_settings .dc-tab-panel {
+    display: none;
+    flex-direction: column;
+    gap: var(--dc-gap);
+}
+
+#decliche_settings .dc-tab-panel.active {
+    display: flex;
+}
+
+#decliche_settings .dc-hidden {
+    display: none !important;
+}
+
+/* ---------- 卡片 ---------- */
+#decliche_settings .dc-card {
+    border: 1px solid var(--dc-border);
+    border-radius: var(--dc-radius);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    background: var(--dc-bg-soft);
+}
+
+#decliche_settings .dc-card-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    font-size: 0.95em;
+    color: var(--dc-accent);
+}
+
+#decliche_settings .dc-card-title i {
+    width: 16px;
+    text-align: center;
+}
+
+#decliche_settings .dc-title-actions {
+    margin-left: auto;
+}
+
+#decliche_settings .dc-help {
+    cursor: help;
+    opacity: 0.6;
+}
+
+/* ---------- 字段 ---------- */
+#decliche_settings .dc-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+#decliche_settings .dc-field > label {
+    font-size: 0.8em;
+    opacity: 0.8;
+    font-weight: 600;
+}
+
+#decliche_settings .dc-hint {
+    font-size: 0.75em;
+    opacity: 0.6;
+    line-height: 1.4;
+}
+
+#decliche_settings .dc-hint code,
+#decliche_settings code {
+    background: rgba(127, 127, 127, 0.25);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 0.95em;
+}
+
+#decliche_settings .dc-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#decliche_settings .dc-grow {
+    flex: 1;
+    min-width: 0;
+}
+
+#decliche_settings .dc-grid3 {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+}
+
+#decliche_settings .dc-grid2 {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+}
+
+/* ---------- 图标按钮 ---------- */
+#decliche_settings .dc-icon-btn {
+    flex: 0 0 auto;
+    width: 34px;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--dc-border);
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    opacity: 0.85;
+}
+
+#decliche_settings .dc-icon-btn:hover {
+    background: var(--dc-accent);
+    color: #fff;
+    opacity: 1;
+}
+
+/* ---------- 文字按钮 ---------- */
+#decliche_settings .dc-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 0.85em;
+    font-weight: 600;
+    transition: all 0.15s ease;
+    user-select: none;
+    border: 1px solid var(--dc-border);
+}
+
+#decliche_settings .dc-btn-primary {
+    background: var(--dc-accent);
+    color: #fff;
+    border-color: transparent;
+}
+
+#decliche_settings .dc-btn-primary:hover {
+    filter: brightness(1.12);
+}
+
+#decliche_settings .dc-btn-ghost:hover {
+    background: var(--dc-bg-soft);
+    border-color: var(--dc-accent);
+}
+
+#decliche_settings .dc-btn.dc-disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+/* ---------- 自定义开关 ---------- */
+#decliche_settings .dc-switch {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    cursor: pointer;
+    margin: 0;
+}
+
+#decliche_settings .dc-switch input {
+    display: none;
+}
+
+#decliche_settings .dc-switch-track {
+    flex: 0 0 auto;
+    position: relative;
+    width: 42px;
+    height: 24px;
+    border-radius: 12px;
+    background: rgba(127, 127, 127, 0.4);
+    transition: background 0.2s ease;
+}
+
+#decliche_settings .dc-switch-track::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.2s ease;
+}
+
+#decliche_settings .dc-switch input:checked + .dc-switch-track {
+    background: var(--dc-accent);
+}
+
+#decliche_settings .dc-switch input:checked + .dc-switch-track::after {
+    transform: translateX(18px);
+}
+
+#decliche_settings .dc-switch-label {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.35;
+}
+
+#decliche_settings .dc-switch-label small {
+    opacity: 0.6;
+    font-size: 0.78em;
+}
+
+/* ---------- 提示词设计器 ---------- */
+#decliche_settings .dc-prompt-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+#decliche_settings .dc-prompt-item {
+    border: 1px solid var(--dc-border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.15));
+    transition: border-color 0.15s ease;
+}
+
+#decliche_settings .dc-prompt-item:focus-within {
+    border-color: var(--dc-accent);
+}
+
+#decliche_settings .dc-prompt-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    background: var(--dc-bg-soft);
+    border-bottom: 1px solid var(--dc-border);
+}
+
+#decliche_settings .dc-role-select {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 72px;
+    height: 28px;
+    padding: 2px 6px;
+    font-size: 0.82em;
+}
+
+#decliche_settings .dc-prompt-name {
+    font-size: 0.78em;
+    opacity: 0.55;
+}
+
+#decliche_settings .dc-spacer {
+    flex: 1;
+}
+
+#decliche_settings .dc-mes-flag {
+    font-size: 0.72em;
+    font-family: var(--monoFontFamily, monospace);
+    background: var(--dc-accent);
+    color: #fff;
+    padding: 2px 6px;
+    border-radius: 4px;
+    opacity: 0.9;
+}
+
+#decliche_settings .dc-prompt-ctrls {
+    display: flex;
+    gap: 4px;
+}
+
+#decliche_settings .dc-mini-btn {
+    width: 26px;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    cursor: pointer;
+    opacity: 0.7;
+    transition: all 0.15s ease;
+    font-size: 0.85em;
+}
+
+#decliche_settings .dc-mini-btn:hover {
+    background: rgba(127, 127, 127, 0.25);
+    opacity: 1;
+}
+
+#decliche_settings .dc-del-prompt:hover {
+    background: var(--fullred, #c0392b);
+    color: #fff;
+}
+
+#decliche_settings .dc-prompt-content {
+    width: 100%;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    font-size: 0.85em;
+    line-height: 1.5;
+    resize: vertical;
+    min-height: 70px;
+    padding: 8px;
+}
+
+#decliche_settings .dc-prompt-toolbar {
+    margin-top: 2px;
+}
+
+/* 缺少 {{mes}} 时的整体警示 */
+#decliche_settings .dc-prompt-list.dc-missing-mes {
+    outline: 1px dashed var(--fullred, #c0392b);
+    outline-offset: 4px;
+    border-radius: 8px;
+}
+
+/* ====================== 消息上的去八股按钮 ====================== */
+.decliche_mes_button {
+    cursor: pointer;
+}
+
+.decliche_mes_button.decliche_busy {
+    opacity: 0.6;
+    cursor: progress;
+}
+
+.decliche_mes_button:hover {
+    color: var(--SmartThemeQuoteColor, gold);
+}
