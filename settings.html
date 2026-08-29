@@ -8,7 +8,7 @@
 
             <div class="dc-intro">
                 拦截 AI 正文后，发起一次独立调用进行"去八股"。该调用<b>不重写全文</b>，
-                只在 <code>&lt;edits&gt;</code> 标签内输出"原文 → 改写"指令，由扩展在本地精确替换，从根本上避免产生新八股。
+                只在 <code>&lt;edits&gt;</code> 标签内输出 <code>&lt;edit&gt;</code> 精确替换指令，由扩展在本地就地替换，从根本上避免产生新八股。
             </div>
 
             <!-- TAB 导航 -->
@@ -84,6 +84,25 @@
                         </div>
                         <small class="dc-hint">可手动输入模型名，或点击右侧按钮拉取列表后选择。留空则用配置默认模型。</small>
                     </div>
+                    <div class="dc-field">
+                        <label>提示词后处理 (Prompt Post-Processing)</label>
+                        <select id="decliche_prompt_post_processing" class="text_pole">
+                            <option value="default">跟随连接配置 (默认)</option>
+                            <option value="none">无 (None)</option>
+                            <optgroup label="无工具 (No Tools)">
+                                <option value="merge">合并连续角色 (Merge)</option>
+                                <option value="semi">半严格：角色交替 (Semi-strict)</option>
+                                <option value="strict">严格：强制角色交替、用户最先 (Strict)</option>
+                                <option value="single">单用户消息 (Single user message)</option>
+                            </optgroup>
+                            <optgroup label="带工具 (With Tools)">
+                                <option value="merge_tools">合并连续角色 (Merge with tools)</option>
+                                <option value="semi_tools">半严格：角色交替 (Semi-strict with tools)</option>
+                                <option value="strict_tools">严格：强制角色交替、用户最先 (Strict with tools)</option>
+                            </optgroup>
+                        </select>
+                        <small class="dc-hint">控制发送给去八股模型的提示词后处理规则。默认跟随所选连接配置的设定。</small>
+                    </div>
                 </div>
             </div>
 
@@ -134,14 +153,10 @@
                             <small>删除起止符号之间的内容（含符号），如 &lt;!--注释--&gt;。在排除/提取之后执行</small>
                         </span>
                     </label>
-                    <div id="decliche_purge_fields" class="dc-grid2">
-                        <div class="dc-field">
-                            <label>起始符号</label>
-                            <input type="text" id="decliche_purge_start" class="text_pole" placeholder="例如：&lt;!--">
-                        </div>
-                        <div class="dc-field">
-                            <label>结束符号</label>
-                            <input type="text" id="decliche_purge_end" class="text_pole" placeholder="例如：--&gt;">
+                    <div id="decliche_purge_fields" class="dc-purge-container">
+                        <div id="decliche_purge_list" class="dc-purge-list"></div>
+                        <div id="decliche_add_purge" class="dc-btn dc-btn-ghost dc-btn-sm">
+                            <i class="fa-solid fa-plus"></i> 添加符号对
                         </div>
                     </div>
                     <small class="dc-hint">最小匹配，每个结束符号绑定它前面最近的起始符号。仅影响交给模型的文本，替换仍作用于完整原文。</small>
@@ -218,5 +233,22 @@
             </div>
         </div>
         <textarea class="dc-prompt-content text_pole" rows="5" placeholder="消息内容…"></textarea>
+    </div>
+</template>
+
+<!-- 单条符号对模板 -->
+<template id="decliche_purge_item_tpl">
+    <div class="dc-purge-item">
+        <div class="dc-field dc-grow">
+            <label>起始符号</label>
+            <input type="text" class="text_pole dc-purge-start" placeholder="例如：&lt;!--">
+        </div>
+        <div class="dc-field dc-grow">
+            <label>结束符号</label>
+            <input type="text" class="text_pole dc-purge-end" placeholder="例如：--&gt;">
+        </div>
+        <div class="dc-mini-btn dc-del-purge" title="删除">
+            <i class="fa-solid fa-xmark"></i>
+        </div>
     </div>
 </template>

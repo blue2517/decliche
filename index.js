@@ -79,13 +79,11 @@ const DEFAULT_PROMPTS = [
 【输出格式 — 必须严格遵守】
 你的输出分为两部分，缺一不可：
 1. 先在 <think> ... </think> 标签内写出你的思考：逐条指出你认为哪些地方是八股、属于上述哪一类、为什么、打算怎么改。这部分仅用于展示思路，不会被用来修改正文。
-2. 再在 <edits> ... </edits> 标签内写出所有修改指令。**只有 <edits> 标签内的内容会被用来匹配和替换正文，标签之外（含 <think> 内）的任何内容都不会生效。**
+2. 再在 <edits> ... </edits> 标签内按原文出现的先后顺序写出所有修改指令。**只有 <edits> 标签内的内容会被用来匹配和替换正文，标签之外（含 <think> 内）的任何内容都不会生效。**
 
-<edits> 标签内的格式：
-- 每一处修改：第一行起写原文中要被替换的、一字不差的片段；单独一行写一个箭头 →；其后写改写后的片段。
-- 若该片段应当【直接删除】，则箭头之后留空（不写任何改写内容，直接接分隔线或结束标签）。
-- 多处修改之间用单独一行的三个减号 --- 分隔。
-- 箭头 → 和分隔线 --- 必须各自独占一行。
+每处修改使用一个 <edit> 块包装：
+- <old>必须是被替换的原文字面量，一字不差（以包含八股的完整单句为最小单位，避免定位歧义）。</old>
+- <new>改写后的内容。若该片段应当【直接删除】，则保持 <new></new> 标签内为空。</new>
 
 示例：
 <think>
@@ -94,23 +92,26 @@ const DEFAULT_PROMPTS = [
 3. "空气仿佛凝固了"是纯粹的空洞渲染（第一类），整句删掉。
 </think>
 <edits>
-她心中五味杂陈。
-→
-她捏着杯子，半天没说话。
----
-他瞳孔骤缩。
-→
-他眼神顿了一下。
----
-空气仿佛凝固了。
-→
+<edit>
+<old>她心中五味杂陈。</old>
+<new>她捏着杯子，半天没说话。</new>
+</edit>
+<edit>
+<old>他瞳孔骤缩。</old>
+<new>他眼神顿了一下。</new>
+</edit>
+<edit>
+<old>空气仿佛凝固了。</old>
+<new></new>
+</edit>
 </edits>
 
 【极其重要的规则】
-1. 你绝对不能、也不需要重新输出整段正文。只在 <edits> 内输出需要修改之处的"精确定位替换块"。
-2. 箭头上方的原文必须与正文完全一致（含标点、文字），否则无法匹配。每处片段尽量简短精确（一句或半句），不要圈进无需修改的大段文字。
-3. 只改八股，不改剧情、不改设定、不增删信息量；改写贴合上下文语气。
-4. 不八股的句子不要动。若全文无明显八股，则 <edits> 标签内留空即可。`,
+1. 你绝对不能、也不需要重新输出整段正文。只在 <edits> 内输出需要修改之处的 <edit> 块。
+2. <old> 标签内的原文必须与正文完全一致（含标点、文字），否则无法匹配。
+3. 按照在正文中出现的先后顺序依次输出 <edit> 块。
+4. 只改八股，不改剧情、不改设定、不增删信息量；改写贴合上下文语气。
+5. 不八股的句子不要动。若全文无明显八股，则 <edits> 标签内留空即可。`,
     },
     {
         role: 'user',
@@ -124,6 +125,7 @@ const defaultSettings = {
     autoMode: false,
     profileId: '',
     model: '',
+    promptPostProcessing: 'default',
     temperature: 0.5,
     topP: 1,
     maxTokens: 8192,
@@ -135,8 +137,9 @@ const defaultSettings = {
     excludeTags: '',
     // 符号对净化：把起止符号之间的内容连同符号一并删除（如 <!--注释-->）。在排除/提取之后执行。
     purgeEnabled: false,
-    purgeStart: '<!--',
-    purgeEnd: '-->',
+    purgeRules: [
+        { start: '<!--', end: '-->' },
+    ],
     // 最近一次导出的配置快照（备份）。点"恢复上次导出"即从此还原。
     // 浏览器无法写入扩展文件夹，所以备份持久化在扩展设置里（随 ST 设置保存）。
     lastExport: null,
@@ -144,10 +147,10 @@ const defaultSettings = {
 
 // 用户可改、且参与导入/导出的配置字段。lastExport 自身不计入（避免自我嵌套）。
 const CONFIG_KEYS = [
-    'enabled', 'autoMode', 'profileId', 'model',
+    'enabled', 'autoMode', 'profileId', 'model', 'promptPostProcessing',
     'temperature', 'topP', 'maxTokens',
     'extractEnabled', 'extractTags', 'excludeEnabled', 'excludeTags',
-    'purgeEnabled', 'purgeStart', 'purgeEnd',
+    'purgeEnabled', 'purgeRules',
     'prompts',
 ];
 
@@ -199,6 +202,14 @@ function getSettings() {
     if (!Array.isArray(s.prompts) || s.prompts.length === 0) {
         s.prompts = structuredClone(DEFAULT_PROMPTS);
     }
+    // 旧版本 purgeStart/purgeEnd 字段迁移到 purgeRules
+    if (!Array.isArray(s.purgeRules) || s.purgeRules.length === 0) {
+        if (s.purgeStart !== undefined || s.purgeEnd !== undefined) {
+            s.purgeRules = [{ start: String(s.purgeStart ?? ''), end: String(s.purgeEnd ?? '') }];
+        } else {
+            s.purgeRules = [{ start: '<!--', end: '-->' }];
+        }
+    }
     return s;
 }
 
@@ -245,10 +256,18 @@ function applyImportedConfig(settings, raw) {
         purgeEnabled: (v) => Boolean(v),
         profileId: (v) => String(v ?? ''),
         model: (v) => String(v ?? ''),
+        promptPostProcessing: (v) => String(v ?? 'default'),
         extractTags: (v) => String(v ?? ''),
         excludeTags: (v) => String(v ?? ''),
-        purgeStart: (v) => String(v ?? ''),
-        purgeEnd: (v) => String(v ?? ''),
+        purgeRules: (v) => {
+            if (!Array.isArray(v)) return null;
+            return v
+                .filter((r) => r && typeof r === 'object')
+                .map((r) => ({
+                    start: String(r.start ?? ''),
+                    end: String(r.end ?? ''),
+                }));
+        },
         temperature: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.temperature),
         topP: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.topP),
         maxTokens: (v) => (Number.isInteger(Number(v)) ? Number(v) : settings.maxTokens),
@@ -269,6 +288,14 @@ function applyImportedConfig(settings, raw) {
         const sanitized = sanitizers[key] ? sanitizers[key](config[key]) : config[key];
         if (sanitized === null) continue; // 校验未通过的字段跳过，保留原值
         settings[key] = sanitized;
+    }
+
+    // 兼容旧版导出配置中的 purgeStart / purgeEnd
+    if (config.purgeRules === undefined && (config.purgeStart !== undefined || config.purgeEnd !== undefined)) {
+        settings.purgeRules = [{
+            start: String(config.purgeStart ?? ''),
+            end: String(config.purgeEnd ?? ''),
+        }];
     }
     return true;
 }
@@ -301,24 +328,20 @@ function parseEditBlocks(response) {
     const blocks = [];
     if (!response || typeof response !== 'string') return blocks;
 
-    const normalized = response.replace(/\r\n/g, '\n');
-
     // 只取 <edits> ... </edits> 闭合标签内的内容作为修改依据，标签之外一律忽略。
-    const editsMatch = normalized.match(/<edits>([\s\S]*?)<\/edits>/i);
+    const editsMatch = response.match(/<edits>([\s\S]*?)<\/edits>/i);
     if (!editsMatch) return blocks;
     const editsBody = editsMatch[1];
 
-    // <edits> 内部：以独占一行的 --- 分隔多处修改；每处以独占一行的箭头分隔原文与改写。
-    // 箭头兼容 →、-> 、=> 三种写法。箭头后允许直接到块尾（即改写片段为空 = 纯删除），
-    // 因此尾部用 (?:\n|$)，且用 [^\S\n] 只吃水平空白，不误吞换行。
-    const chunks = editsBody.split(/\n-{3,}\n/);
-    const arrowRe = /\n[^\S\n]*(?:→|->|=>)[^\S\n]*(?:\n|$)/;
-    for (const chunk of chunks) {
-        const m = chunk.match(arrowRe);
-        if (!m) continue;
-        const search = chunk.slice(0, m.index).trim();
-        const replace = chunk.slice(m.index + m[0].length).trim();
-        if (search.length > 0) blocks.push({ search, replace });
+    // 解析 <edit><old>...</old><new>...</new></edit> 块（支持 <search>/<replace>）
+    const editTagRegex = /<edit>[\s\S]*?<(?:old|search)>([\s\S]*?)<\/(?:old|search)>[\s\S]*?<(?:new|replace)>([\s\S]*?)<\/(?:new|replace)>[\s\S]*?<\/edit>/gi;
+    let match;
+    while ((match = editTagRegex.exec(editsBody)) !== null) {
+        const search = match[1].trim();
+        const replace = match[2].trim();
+        if (search.length > 0) {
+            blocks.push({ search, replace });
+        }
     }
 
     return blocks;
@@ -415,7 +438,8 @@ function buildTextForModel(originalText, settings) {
     // 1) 排除模式（优先）：删除这些标签闭合块（含标签本身），其余保留。
     if (excludeTags.length > 0) {
         for (const tag of excludeTags) {
-            const re = new RegExp(`<${tag}\\b[^>]*>(?:(?!<${tag}\\b)[\\s\\S])*?<\\/${tag}>`, 'gi');
+            const escTag = escapeRegex(tag);
+            const re = new RegExp(`<${escTag}(?=[\\s>])[^>]*>(?:(?!<${escTag}(?=[\\s>]))[\\s\\S])*?<\\/${escTag}>`, 'gi');
             text = text.replace(re, '');
         }
     }
@@ -424,7 +448,8 @@ function buildTextForModel(originalText, settings) {
     if (extractTags.length > 0) {
         const parts = [];
         for (const tag of extractTags) {
-            const re = new RegExp(`<${tag}\\b[^>]*>((?:(?!<${tag}\\b)[\\s\\S])*?)<\\/${tag}>`, 'gi');
+            const escTag = escapeRegex(tag);
+            const re = new RegExp(`<${escTag}(?=[\\s>])[^>]*>((?:(?!<${escTag}(?=[\\s>]))[\\s\\S])*?)<\\/${escTag}>`, 'gi');
             let m;
             while ((m = re.exec(text)) !== null) parts.push(m[1]);
         }
@@ -435,17 +460,19 @@ function buildTextForModel(originalText, settings) {
     // 放在提取之后，确保被提取出的 <content> 内部的注释也能被清掉。
     // 与标签同理，用负向先行 (?!start) 禁止匹配体内再出现起始符号，
     // 等效于让每个结束符号绑定到它前面最近的起始符号（最小匹配，从后往前配对）。
-    if (settings.purgeEnabled) {
-        const start = (settings.purgeStart ?? '').trim();
-        const end = (settings.purgeEnd ?? '').trim();
-        if (start && end) {
-            const escStart = escapeRegex(start);
-            const escEnd = escapeRegex(end);
-            try {
-                const re = new RegExp(`${escStart}(?:(?!${escStart})[\\s\\S])*?${escEnd}`, 'g');
-                text = text.replace(re, '');
-            } catch (e) {
-                console.warn(`${LOG} 符号对净化正则构造失败，已跳过。`, e);
+    if (settings.purgeEnabled && Array.isArray(settings.purgeRules)) {
+        for (const rule of settings.purgeRules) {
+            const start = (rule?.start ?? '').trim();
+            const end = (rule?.end ?? '').trim();
+            if (start && end) {
+                const escStart = escapeRegex(start);
+                const escEnd = escapeRegex(end);
+                try {
+                    const re = new RegExp(`${escStart}(?:(?!${escStart})[\\s\\S])*?${escEnd}`, 'g');
+                    text = text.replace(re, '');
+                } catch (e) {
+                    console.warn(`${LOG} 符号对净化正则构造失败，已跳过。`, e);
+                }
             }
         }
     }
@@ -520,6 +547,9 @@ async function declicheMessageInner(messageId) {
     if (Number.isFinite(settings.temperature)) overridePayload.temperature = settings.temperature;
     if (Number.isFinite(settings.topP)) overridePayload.top_p = settings.topP;
     if (settings.model && settings.model.trim()) overridePayload.model = settings.model.trim();
+    if (settings.promptPostProcessing && settings.promptPostProcessing !== 'default') {
+        overridePayload.custom_prompt_post_processing = settings.promptPostProcessing === 'none' ? '' : settings.promptPostProcessing;
+    }
 
     let response;
     let reasoning = '';
@@ -826,6 +856,77 @@ function bindPromptDesignerEvents() {
 }
 
 // ===========================================================================
+// 设置 UI — 符号对净化
+// ===========================================================================
+
+function renderPurgeRules() {
+    const settings = getSettings();
+    const $list = $('#decliche_purge_list');
+    $list.empty();
+
+    const tpl = document.getElementById('decliche_purge_item_tpl');
+    if (!tpl) return;
+
+    if (!Array.isArray(settings.purgeRules) || settings.purgeRules.length === 0) {
+        settings.purgeRules = [{ start: '', end: '' }];
+    }
+
+    settings.purgeRules.forEach((rule, index) => {
+        const node = tpl.content.firstElementChild.cloneNode(true);
+        const $item = $(node);
+        $item.attr('data-index', index);
+        $item.find('.dc-purge-start').val(rule.start ?? '');
+        $item.find('.dc-purge-end').val(rule.end ?? '');
+        $list.append($item);
+    });
+}
+
+function bindPurgeEvents() {
+    const settings = getSettings();
+    const $list = $('#decliche_purge_list');
+
+    // 起始符号输入
+    $list.on('input', '.dc-purge-start', function () {
+        const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
+        if (settings.purgeRules[index]) {
+            settings.purgeRules[index].start = String($(this).val());
+            saveSettingsDebounced();
+        }
+    });
+
+    // 结束符号输入
+    $list.on('input', '.dc-purge-end', function () {
+        const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
+        if (settings.purgeRules[index]) {
+            settings.purgeRules[index].end = String($(this).val());
+            saveSettingsDebounced();
+        }
+    });
+
+    // 删除符号对
+    $list.on('click', '.dc-del-purge', function () {
+        const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
+        if (settings.purgeRules.length <= 1) {
+            settings.purgeRules = [{ start: '', end: '' }];
+            renderPurgeRules();
+            saveSettingsDebounced();
+            return;
+        }
+        settings.purgeRules.splice(index, 1);
+        saveSettingsDebounced();
+        renderPurgeRules();
+    });
+
+    // 新增符号对
+    $('#decliche_add_purge').on('click', function () {
+        if (!Array.isArray(settings.purgeRules)) settings.purgeRules = [];
+        settings.purgeRules.push({ start: '', end: '' });
+        saveSettingsDebounced();
+        renderPurgeRules();
+    });
+}
+
+// ===========================================================================
 // 设置 UI — 加载与绑定
 // ===========================================================================
 
@@ -834,6 +935,7 @@ function loadSettingsUI() {
     $('#decliche_enabled').prop('checked', settings.enabled);
     $('#decliche_auto_mode').prop('checked', settings.autoMode);
     $('#decliche_model').val(settings.model || '');
+    $('#decliche_prompt_post_processing').val(settings.promptPostProcessing || 'default');
     $('#decliche_temperature').val(settings.temperature);
     $('#decliche_top_p').val(settings.topP);
     $('#decliche_max_tokens').val(settings.maxTokens);
@@ -842,11 +944,10 @@ function loadSettingsUI() {
     $('#decliche_exclude_enabled').prop('checked', settings.excludeEnabled);
     $('#decliche_exclude_tags').val(settings.excludeTags || '');
     $('#decliche_purge_enabled').prop('checked', settings.purgeEnabled);
-    $('#decliche_purge_start').val(settings.purgeStart ?? '');
-    $('#decliche_purge_end').val(settings.purgeEnd ?? '');
     $('#decliche_extract_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.extractEnabled);
     $('#decliche_exclude_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.excludeEnabled);
     $('#decliche_purge_fields').toggleClass('dc-hidden', !settings.purgeEnabled);
+    renderPurgeRules();
     populateProfiles();
     renderPromptDesigner();
     refreshBackupInfo();
@@ -890,6 +991,11 @@ function bindSettingsEvents() {
 
     $('#decliche_model').on('input', function () {
         settings.model = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_prompt_post_processing').on('change', function () {
+        settings.promptPostProcessing = String($(this).val() || 'default');
         saveSettingsDebounced();
     });
 
@@ -957,16 +1063,7 @@ function bindSettingsEvents() {
         saveSettingsDebounced();
     });
 
-    $('#decliche_purge_start').on('input', function () {
-        settings.purgeStart = String($(this).val());
-        saveSettingsDebounced();
-    });
-
-    $('#decliche_purge_end').on('input', function () {
-        settings.purgeEnd = String($(this).val());
-        saveSettingsDebounced();
-    });
-
+    bindPurgeEvents();
     bindPromptDesignerEvents();
     bindConfigIOEvents();
 }

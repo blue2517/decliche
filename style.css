@@ -224,6 +224,43 @@
     pointer-events: none;
 }
 
+#decliche_settings .dc-btn-sm {
+    padding: 4px 10px;
+    font-size: 0.8em;
+    align-self: flex-start;
+}
+
+/* ---------- 符号对净化 ---------- */
+#decliche_settings .dc-purge-container {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+#decliche_settings .dc-purge-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+#decliche_settings .dc-purge-item {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+}
+
+#decliche_settings .dc-del-purge {
+    height: 32px;
+    width: 32px;
+    margin-bottom: 1px;
+    flex: 0 0 auto;
+}
+
+#decliche_settings .dc-del-purge:hover {
+    background: var(--fullred, #c0392b);
+    color: #fff;
+}
+
 /* ---------- 自定义开关 ---------- */
 #decliche_settings .dc-switch {
     display: flex;
