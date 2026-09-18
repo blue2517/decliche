@@ -103,6 +103,19 @@
                         </select>
                         <small class="dc-hint">控制发送给去八股模型的提示词后处理规则。默认跟随所选连接配置的设定。</small>
                     </div>
+                    <div class="dc-field">
+                        <label>思考强度 (Reasoning Effort)</label>
+                        <select id="decliche_reasoning_effort" class="text_pole">
+                            <option value="default">跟随连接配置 (默认)</option>
+                            <option value="auto">自动 (Auto)</option>
+                            <option value="min">极低 (Minimum)</option>
+                            <option value="low">低 (Low)</option>
+                            <option value="medium">中 (Medium)</option>
+                            <option value="high">高 (High)</option>
+                            <option value="max">极高 (Maximum)</option>
+                        </select>
+                        <small class="dc-hint">控制思考模型（如 o系列、Gemini 2.5/3、Claude 3.7 等）的推理/思考预算。默认跟随连接配置。</small>
+                    </div>
                 </div>
             </div>
 

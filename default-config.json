@@ -8,6 +8,7 @@
         "profileId": "",
         "model": "",
         "promptPostProcessing": "default",
+        "reasoningEffort": "default",
         "temperature": 0.5,
         "topP": 1,
         "maxTokens": 8192,

@@ -126,6 +126,7 @@ const defaultSettings = {
     profileId: '',
     model: '',
     promptPostProcessing: 'default',
+    reasoningEffort: 'default',
     temperature: 0.5,
     topP: 1,
     maxTokens: 8192,
@@ -147,7 +148,7 @@ const defaultSettings = {
 
 // 用户可改、且参与导入/导出的配置字段。lastExport 自身不计入（避免自我嵌套）。
 const CONFIG_KEYS = [
-    'enabled', 'autoMode', 'profileId', 'model', 'promptPostProcessing',
+    'enabled', 'autoMode', 'profileId', 'model', 'promptPostProcessing', 'reasoningEffort',
     'temperature', 'topP', 'maxTokens',
     'extractEnabled', 'extractTags', 'excludeEnabled', 'excludeTags',
     'purgeEnabled', 'purgeRules',
@@ -257,6 +258,7 @@ function applyImportedConfig(settings, raw) {
         profileId: (v) => String(v ?? ''),
         model: (v) => String(v ?? ''),
         promptPostProcessing: (v) => String(v ?? 'default'),
+        reasoningEffort: (v) => String(v ?? 'default'),
         extractTags: (v) => String(v ?? ''),
         excludeTags: (v) => String(v ?? ''),
         purgeRules: (v) => {
@@ -549,6 +551,9 @@ async function declicheMessageInner(messageId) {
     if (settings.model && settings.model.trim()) overridePayload.model = settings.model.trim();
     if (settings.promptPostProcessing && settings.promptPostProcessing !== 'default') {
         overridePayload.custom_prompt_post_processing = settings.promptPostProcessing === 'none' ? '' : settings.promptPostProcessing;
+    }
+    if (settings.reasoningEffort && settings.reasoningEffort !== 'default') {
+        overridePayload.reasoning_effort = settings.reasoningEffort;
     }
 
     let response;
@@ -936,6 +941,7 @@ function loadSettingsUI() {
     $('#decliche_auto_mode').prop('checked', settings.autoMode);
     $('#decliche_model').val(settings.model || '');
     $('#decliche_prompt_post_processing').val(settings.promptPostProcessing || 'default');
+    $('#decliche_reasoning_effort').val(settings.reasoningEffort || 'default');
     $('#decliche_temperature').val(settings.temperature);
     $('#decliche_top_p').val(settings.topP);
     $('#decliche_max_tokens').val(settings.maxTokens);
@@ -996,6 +1002,11 @@ function bindSettingsEvents() {
 
     $('#decliche_prompt_post_processing').on('change', function () {
         settings.promptPostProcessing = String($(this).val() || 'default');
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_reasoning_effort').on('change', function () {
+        settings.reasoningEffort = String($(this).val() || 'default');
         saveSettingsDebounced();
     });
 
