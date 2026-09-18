@@ -18,6 +18,12 @@ const extensionFolderPath = `third-party/${extensionName}`;
 const LOG = '[去八股]';
 let manifestVersion = '1.0.0'; // 启动时从 manifest.json 读取实际版本
 
+// 默认八股标记正则规则
+const DEFAULT_REGEX_RULE = {
+    find: '/((?:不是[^\\s，。！？]{1,10}[，,]\\s*而?是[^\\s，。！？]{1,10}|是[^\\s，。！？；;]{1,8}[；;]\\s*是[^\\s，。！？；;]{1,8}|如(?:潮水|石子)(?:般)?|(?:像|宛如|犹如|如)?(?:小猫|小兽|幼兽)(?:般)?|指节泛白|指[尖甲]陷入肉[里中]?|手指攥紧|身体弓起|弓成虾米|紧绷|绷住|绷紧|不成调的[^\\s，。！？]{1,4}|破碎的[^\\s，。！？]{1,4}|喉咙[^\\s，。！？]{0,6}(?:滚动|溢出|发紧)|断断续续|细碎|短促|呜咽|鼻音|气音|尾音|脑海(?:猛地)?炸开|(?:大脑|脑海)(?:陷入)?(?:一片)?空白|(?:脊椎|尾椎)[^\\s，。！？]{0,4}(?:酥麻|战栗|电流|凉意)|(?:胸[部前]?)?不算大[^\\s，。！？]{1,6}|绞[紧着]|眼尾[^\\s，。！？]{1,6}|剧烈(收缩|抽搐|颤抖|禁脔)|呼吸[^\\s，。！？]{1,6}滞|猛地|舒不舒服|嘴角勾起[^\\s，。！？]{0,6}|扬起下巴|指腹[^\\s，。！？]{1,6}|不容置[疑喙]|不易[察觉]觉|难以察觉|微不可察|四肢百骸|不自觉|本能地|隐秘缝隙|顶端|硬物|私处|低吼|哭腔|悲鸣|凄厉|抽搐|软肉|湿热|热流|生理性泪水|沉甸甸|打[圈转]|甬道|肉刃|精水|湿烂|白浆|白肉|皮肉|层层叠叠))/gu',
+    replace: '<clichés>$1</clichés>',
+};
+
 // 默认提示词链。核心约束：思考写在 <think> 内，修改指令写在 <edits> 内，绝不重写全文。
 const DEFAULT_PROMPTS = [
     {
@@ -141,6 +147,9 @@ const defaultSettings = {
     purgeRules: [
         { start: '<!--', end: '-->' },
     ],
+    // 待优化正文正则处理：在发送给模型审阅前，对待优化文本进行正则查找替换（如标记八股、预处理等）
+    regexEnabled: false,
+    regexRules: [structuredClone(DEFAULT_REGEX_RULE)],
     // 最近一次导出的配置快照（备份）。点"恢复上次导出"即从此还原。
     // 浏览器无法写入扩展文件夹，所以备份持久化在扩展设置里（随 ST 设置保存）。
     lastExport: null,
@@ -152,6 +161,7 @@ const CONFIG_KEYS = [
     'temperature', 'topP', 'maxTokens',
     'extractEnabled', 'extractTags', 'excludeEnabled', 'excludeTags',
     'purgeEnabled', 'purgeRules',
+    'regexEnabled', 'regexRules',
     'prompts',
 ];
 
@@ -270,6 +280,16 @@ function applyImportedConfig(settings, raw) {
                     end: String(r.end ?? ''),
                 }));
         },
+        regexEnabled: (v) => Boolean(v),
+        regexRules: (v) => {
+            if (!Array.isArray(v)) return null;
+            return v
+                .filter((r) => r && typeof r === 'object')
+                .map((r) => ({
+                    find: String(r.find ?? ''),
+                    replace: String(r.replace ?? ''),
+                }));
+        },
         temperature: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.temperature),
         topP: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.topP),
         maxTokens: (v) => (Number.isInteger(Number(v)) ? Number(v) : settings.maxTokens),
@@ -366,6 +386,12 @@ function looseFind(text, search) {
     return { index: -1, length: 0 };
 }
 
+// 脱去可能被大模型在 <old> 或 <new> 中带入的临时标记标签（如 <clichés>）
+function stripInjectedTags(s) {
+    if (!s || typeof s !== 'string') return s;
+    return s.replace(/<\/?clich[eé]s>/gi, '');
+}
+
 function applyEditBlocks(text, blocks) {
     let result = text;
     let applied = 0;
@@ -373,11 +399,36 @@ function applyEditBlocks(text, blocks) {
     const details = [];
 
     for (const block of blocks) {
-        const { search, replace } = block;
-        const firstIdx = result.indexOf(search);
+        let { search, replace } = block;
+        // 清理 replace 中可能残留的 <clichés> 标记，避免污染最终正文
+        replace = stripInjectedTags(replace);
+
+        let firstIdx = result.indexOf(search);
+
+        // 如果直接查找失败，尝试脱去大模型可能从提示词带入的 <clichés> 标记
+        if (firstIdx === -1) {
+            const cleanSearch = stripInjectedTags(search);
+            if (cleanSearch !== search) {
+                firstIdx = result.indexOf(cleanSearch);
+                if (firstIdx !== -1) {
+                    search = cleanSearch;
+                }
+            }
+        }
 
         if (firstIdx === -1) {
-            const looseIdx = looseFind(result, search);
+            let targetSearch = search;
+            let looseIdx = looseFind(result, targetSearch);
+            if (looseIdx.index === -1) {
+                const cleanSearch = stripInjectedTags(search);
+                if (cleanSearch !== search) {
+                    looseIdx = looseFind(result, cleanSearch);
+                    if (looseIdx.index !== -1) {
+                        targetSearch = cleanSearch;
+                    }
+                }
+            }
+
             if (looseIdx.index === -1) {
                 failed++;
                 details.push({ status: 'not_found', search, replace });
@@ -385,7 +436,7 @@ function applyEditBlocks(text, blocks) {
             }
             result = result.slice(0, looseIdx.index) + replace + result.slice(looseIdx.index + looseIdx.length);
             applied++;
-            details.push({ status: 'applied_loose', search, replace });
+            details.push({ status: 'applied_loose', search: targetSearch, replace });
             continue;
         }
 
@@ -458,7 +509,7 @@ function buildTextForModel(originalText, settings) {
         text = parts.join('\n\n');
     }
 
-    // 3) 符号对净化（最后执行）：删除起止符号之间的内容（含符号本身），如 <!--注释-->。
+    // 3) 符号对净化（在排除/提取之后执行）：删除起止符号之间的内容（含符号本身），如 <!--注释-->。
     // 放在提取之后，确保被提取出的 <content> 内部的注释也能被清掉。
     // 与标签同理，用负向先行 (?!start) 禁止匹配体内再出现起始符号，
     // 等效于让每个结束符号绑定到它前面最近的起始符号（最小匹配，从后往前配对）。
@@ -479,7 +530,51 @@ function buildTextForModel(originalText, settings) {
         }
     }
 
+    // 4) 正则处理（最后执行）：在交给模型审阅前对待优化正文执行正则替换（如标记八股标签）
+    if (settings.regexEnabled && Array.isArray(settings.regexRules)) {
+        text = applyRegexRules(text, settings.regexRules);
+    }
+
     return text;
+}
+
+// 解析正则表达式字符串，支持 /pattern/flags（如 /((?:...))/gu）或常规文本
+function parseRegexPattern(input) {
+    if (!input || typeof input !== 'string') return null;
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+
+    // 匹配 /pattern/flags 格式
+    const match = trimmed.match(/^\/(.*)\/([a-z]*)$/s);
+    if (match) {
+        const pattern = match[1];
+        let flags = match[2];
+        if (!flags.includes('g')) flags += 'g';
+        return new RegExp(pattern, flags);
+    }
+
+    // 未用 // 包裹时，默认按全局 + unicode 处理
+    return new RegExp(trimmed, 'gu');
+}
+
+// 执行对待优化文本的正则替换规则
+function applyRegexRules(text, rules) {
+    if (!text || !Array.isArray(rules) || rules.length === 0) return text;
+    let result = text;
+    for (const rule of rules) {
+        const find = (rule?.find ?? '').trim();
+        const replace = rule?.replace ?? '';
+        if (!find) continue;
+        try {
+            const re = parseRegexPattern(find);
+            if (re) {
+                result = result.replace(re, replace);
+            }
+        } catch (e) {
+            console.warn(`${LOG} 正则替换执行失败 [${find}]:`, e);
+        }
+    }
+    return result;
 }
 
 // ===========================================================================
@@ -932,6 +1027,77 @@ function bindPurgeEvents() {
 }
 
 // ===========================================================================
+// 设置 UI — 待优化正文正则处理
+// ===========================================================================
+
+function renderRegexRules() {
+    const settings = getSettings();
+    const $list = $('#decliche_regex_list');
+    $list.empty();
+
+    const tpl = document.getElementById('decliche_regex_item_tpl');
+    if (!tpl) return;
+
+    if (!Array.isArray(settings.regexRules) || settings.regexRules.length === 0) {
+        settings.regexRules = [structuredClone(DEFAULT_REGEX_RULE)];
+    }
+
+    settings.regexRules.forEach((rule, index) => {
+        const node = tpl.content.firstElementChild.cloneNode(true);
+        const $item = $(node);
+        $item.attr('data-index', index);
+        $item.find('.dc-regex-find').val(rule.find ?? '');
+        $item.find('.dc-regex-replace').val(rule.replace ?? '');
+        $list.append($item);
+    });
+}
+
+function bindRegexEvents() {
+    const settings = getSettings();
+    const $list = $('#decliche_regex_list');
+
+    // 查找正则输入
+    $list.on('input', '.dc-regex-find', function () {
+        const index = Number($(this).closest('.dc-regex-item').attr('data-index'));
+        if (settings.regexRules[index]) {
+            settings.regexRules[index].find = String($(this).val());
+            saveSettingsDebounced();
+        }
+    });
+
+    // 替换为输入
+    $list.on('input', '.dc-regex-replace', function () {
+        const index = Number($(this).closest('.dc-regex-item').attr('data-index'));
+        if (settings.regexRules[index]) {
+            settings.regexRules[index].replace = String($(this).val());
+            saveSettingsDebounced();
+        }
+    });
+
+    // 删除规则
+    $list.on('click', '.dc-del-regex', function () {
+        const index = Number($(this).closest('.dc-regex-item').attr('data-index'));
+        if (settings.regexRules.length <= 1) {
+            settings.regexRules = [{ find: '', replace: '' }];
+            renderRegexRules();
+            saveSettingsDebounced();
+            return;
+        }
+        settings.regexRules.splice(index, 1);
+        saveSettingsDebounced();
+        renderRegexRules();
+    });
+
+    // 新增规则
+    $('#decliche_add_regex').on('click', function () {
+        if (!Array.isArray(settings.regexRules)) settings.regexRules = [];
+        settings.regexRules.push({ find: '', replace: '' });
+        saveSettingsDebounced();
+        renderRegexRules();
+    });
+}
+
+// ===========================================================================
 // 设置 UI — 加载与绑定
 // ===========================================================================
 
@@ -950,10 +1116,13 @@ function loadSettingsUI() {
     $('#decliche_exclude_enabled').prop('checked', settings.excludeEnabled);
     $('#decliche_exclude_tags').val(settings.excludeTags || '');
     $('#decliche_purge_enabled').prop('checked', settings.purgeEnabled);
+    $('#decliche_regex_enabled').prop('checked', settings.regexEnabled);
     $('#decliche_extract_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.extractEnabled);
     $('#decliche_exclude_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.excludeEnabled);
     $('#decliche_purge_fields').toggleClass('dc-hidden', !settings.purgeEnabled);
+    $('#decliche_regex_fields').toggleClass('dc-hidden', !settings.regexEnabled);
     renderPurgeRules();
+    renderRegexRules();
     populateProfiles();
     renderPromptDesigner();
     refreshBackupInfo();
@@ -1074,7 +1243,14 @@ function bindSettingsEvents() {
         saveSettingsDebounced();
     });
 
+    $('#decliche_regex_enabled').on('change', function () {
+        settings.regexEnabled = $(this).prop('checked');
+        $('#decliche_regex_fields').toggleClass('dc-hidden', !settings.regexEnabled);
+        saveSettingsDebounced();
+    });
+
     bindPurgeEvents();
+    bindRegexEvents();
     bindPromptDesignerEvents();
     bindConfigIOEvents();
 }

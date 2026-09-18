@@ -176,6 +176,31 @@
                 </div>
                 <div class="dc-card">
                     <div class="dc-card-title">
+                        <i class="fa-solid fa-code"></i> 待优化文本正则处理
+                        <span class="dc-title-actions">
+                            <span class="dc-help" title="在交给模型前，对待优化文本执行正则查找替换（如标记八股、预处理格式等）。&#10;支持 /pattern/flags 语法（如 /((?:...))/gu）与 $1, $2 等捕获组替换。&#10;注意：仅影响交给模型的审阅文本，实际替换仍作用于完整原文。">
+                                <i class="fa-solid fa-circle-question"></i>
+                            </span>
+                        </span>
+                    </div>
+                    <label class="dc-switch">
+                        <input type="checkbox" id="decliche_regex_enabled">
+                        <span class="dc-switch-track"></span>
+                        <span class="dc-switch-label">
+                            <b>启用正则处理</b>
+                            <small>在发送给模型审阅前，对待优化正文执行正则规则替换</small>
+                        </span>
+                    </label>
+                    <div id="decliche_regex_fields" class="dc-regex-container">
+                        <div id="decliche_regex_list" class="dc-regex-list"></div>
+                        <div id="decliche_add_regex" class="dc-btn dc-btn-ghost dc-btn-sm">
+                            <i class="fa-solid fa-plus"></i> 添加正则规则
+                        </div>
+                    </div>
+                    <small class="dc-hint">查找支持 <code>/pattern/flags</code>，替换支持 <code>$1</code>、<code>$2</code>。仅影响模型审阅文本。</small>
+                </div>
+                <div class="dc-card">
+                    <div class="dc-card-title">
                         <i class="fa-solid fa-wand-magic-sparkles"></i> 提示词设计器
                         <span class="dc-title-actions">
                             <span class="dc-help" title="按顺序发送给去八股模型的消息列表。可新增、删除、调整角色与顺序。&#10;占位符 {{mes}} 会被替换为待处理的正文。">
@@ -261,6 +286,25 @@
             <input type="text" class="text_pole dc-purge-end" placeholder="例如：--&gt;">
         </div>
         <div class="dc-mini-btn dc-del-purge" title="删除">
+            <i class="fa-solid fa-xmark"></i>
+        </div>
+    </div>
+</template>
+
+<!-- 单条正则规则模板 -->
+<template id="decliche_regex_item_tpl">
+    <div class="dc-regex-item">
+        <div class="dc-regex-fields">
+            <div class="dc-field dc-grow">
+                <label>查找正则表达式 <small>(支持 /pattern/flags)</small></label>
+                <textarea class="text_pole dc-regex-find" rows="2" placeholder="例如：/((?:...))/gu"></textarea>
+            </div>
+            <div class="dc-field dc-grow">
+                <label>替换为 <small>(支持 $1, $2, $&)</small></label>
+                <input type="text" class="text_pole dc-regex-replace" placeholder="例如：<clichés>$1</clichés>">
+            </div>
+        </div>
+        <div class="dc-mini-btn dc-del-regex" title="删除">
             <i class="fa-solid fa-xmark"></i>
         </div>
     </div>

@@ -261,6 +261,60 @@
     color: #fff;
 }
 
+/* ---------- 正则处理 ---------- */
+#decliche_settings .dc-regex-container {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+#decliche_settings .dc-regex-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+#decliche_settings .dc-regex-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--dc-border);
+    border-radius: var(--dc-radius);
+    background: rgba(0, 0, 0, 0.15);
+}
+
+#decliche_settings .dc-regex-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1 1 auto;
+}
+
+#decliche_settings .dc-regex-find {
+    font-family: monospace;
+    font-size: 0.85em;
+    line-height: 1.4;
+    resize: vertical;
+}
+
+#decliche_settings .dc-regex-replace {
+    font-family: monospace;
+    font-size: 0.85em;
+}
+
+#decliche_settings .dc-del-regex {
+    height: 32px;
+    width: 32px;
+    margin-top: 22px;
+    flex: 0 0 auto;
+}
+
+#decliche_settings .dc-del-regex:hover {
+    background: var(--fullred, #c0392b);
+    color: #fff;
+}
+
 /* ---------- 自定义开关 ---------- */
 #decliche_settings .dc-switch {
     display: flex;
