@@ -37,6 +37,29 @@
                             <small>AI 消息生成后自动去八股（关闭则仅手动点击按钮触发）</small>
                         </span>
                     </label>
+                    <div id="decliche_auto_sub" class="dc-sub-card dc-hidden">
+                        <div class="dc-field">
+                            <label>自动触发策略</label>
+                            <select id="decliche_auto_trigger_mode" class="text_pole">
+                                <option value="smart">智能条件触发（推荐：检测到八股/高频词超标才触发）</option>
+                                <option value="always">全量无条件触发（每条 AI 回复均自动去八股）</option>
+                            </select>
+                        </div>
+                        <div id="decliche_smart_config" class="dc-field">
+                            <label>智能触发条件 <small>(支持 &lt;clichés&gt;, &lt;repeat&gt;, total, AND, OR, 数量组合)</small></label>
+                            <div class="dc-row">
+                                <select id="decliche_smart_preset" class="text_pole dc-grow">
+                                    <option value="">-- 选择预设模板快速填入 --</option>
+                                    <option value="<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)">【推荐均衡】八股>=2 或 重复>=2 或 累计>=3</option>
+                                    <option value="<clichés> >= 1 || <repeat> >= 1">【敏锐严格】八股>=1 或 重复>=1 即触发</option>
+                                    <option value="<clichés> >= 3 || <repeat> >= 3">【宽松稳健】八股>=3 或 重复>=3 才触发</option>
+                                    <option value="total >= 2">【总量控制】任意标记累计 >= 2 即触发</option>
+                                </select>
+                            </div>
+                            <input type="text" id="decliche_smart_condition" class="text_pole" placeholder="例如：<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)">
+                            <div id="decliche_smart_preview" class="dc-hint dc-hidden"></div>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="dc-card">

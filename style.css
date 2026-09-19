@@ -94,6 +94,34 @@
     background: var(--dc-bg-soft);
 }
 
+#decliche_settings .dc-sub-card {
+    border: 1px solid var(--dc-border);
+    border-radius: var(--dc-radius);
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: rgba(0, 0, 0, 0.15);
+    margin-top: 4px;
+}
+
+#decliche_settings #decliche_smart_preview {
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.78em;
+    padding: 4px 8px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.2);
+    margin-top: 2px;
+}
+
+#decliche_settings #decliche_smart_preview.dc-preview-valid {
+    color: var(--SmartThemeQuoteColor, #6c8cff);
+}
+
+#decliche_settings #decliche_smart_preview.dc-preview-invalid {
+    color: var(--fullred, #c0392b);
+}
+
 #decliche_settings .dc-card-title {
     display: flex;
     align-items: center;

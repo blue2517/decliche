@@ -138,6 +138,8 @@ const DEFAULT_PROMPTS = [
 const defaultSettings = {
     enabled: false,
     autoMode: false,
+    autoTriggerMode: 'smart',
+    smartCondition: '<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)',
     profileId: '',
     model: '',
     promptPostProcessing: 'default',
@@ -172,7 +174,7 @@ const defaultSettings = {
 
 // 用户可改、且参与导入/导出的配置字段。lastExport 自身不计入（避免自我嵌套）。
 const CONFIG_KEYS = [
-    'enabled', 'autoMode', 'profileId', 'model', 'promptPostProcessing', 'reasoningEffort',
+    'enabled', 'autoMode', 'autoTriggerMode', 'smartCondition', 'profileId', 'model', 'promptPostProcessing', 'reasoningEffort',
     'temperature', 'topP', 'maxTokens',
     'extractEnabled', 'extractTags', 'excludeEnabled', 'excludeTags',
     'purgeEnabled', 'purgeRules',
@@ -253,6 +255,12 @@ function getSettings() {
     if (s.repeatTag === undefined) {
         s.repeatTag = 'repeat';
     }
+    if (s.autoTriggerMode === undefined) {
+        s.autoTriggerMode = 'smart';
+    }
+    if (!s.smartCondition) {
+        s.smartCondition = '<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)';
+    }
     return s;
 }
 
@@ -294,6 +302,8 @@ function applyImportedConfig(settings, raw) {
     const sanitizers = {
         enabled: (v) => Boolean(v),
         autoMode: (v) => Boolean(v),
+        autoTriggerMode: (v) => (v === 'always' ? 'always' : 'smart'),
+        smartCondition: (v) => String(v ?? '').trim() || '<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)',
         extractEnabled: (v) => Boolean(v),
         excludeEnabled: (v) => Boolean(v),
         purgeEnabled: (v) => Boolean(v),
@@ -1044,6 +1054,299 @@ async function onButtonClick(event) {
 }
 
 // ===========================================================================
+// 智能门禁与条件表达式解析
+// ===========================================================================
+
+// 提取当前规则与表达式中涉及的全部有效标签名
+function getKnownTags(settings, conditionExpr) {
+    const tags = new Set(['clichés', 'cliches', 'repeat']);
+    if (settings?.repeatTag) {
+        const clean = settings.repeatTag.replace(/[<>/]/g, '').trim().toLowerCase();
+        if (clean) tags.add(clean);
+    }
+    if (Array.isArray(settings?.repeatRules)) {
+        for (const r of settings.repeatRules) {
+            if (r?.tag) {
+                const clean = r.tag.replace(/[<>/]/g, '').trim().toLowerCase();
+                if (clean) tags.add(clean);
+            }
+        }
+    }
+    if (Array.isArray(settings?.regexRules)) {
+        for (const r of settings.regexRules) {
+            if (r?.replace) {
+                const m = r.replace.match(/<([\p{L}\p{N}_-]+)(?:\s+[^>]*)?>/u);
+                if (m) tags.add(m[1].toLowerCase());
+            }
+        }
+    }
+    if (conditionExpr) {
+        const matches = conditionExpr.match(/<([\p{L}\p{N}_-]+)>/gu);
+        if (matches) {
+            for (const m of matches) {
+                const clean = m.replace(/[<>/]/g, '').trim().toLowerCase();
+                if (clean) tags.add(clean);
+            }
+        }
+    }
+    return tags;
+}
+
+// 统计文本中各标签的命中次数（只统计开标签，闭合标签被忽略，每对标签严格只计 1 次）
+function countTagsInText(text, knownTags) {
+    const counts = {};
+    if (!text || typeof text !== 'string') {
+        counts.total = 0;
+        return counts;
+    }
+    let total = 0;
+    for (const tag of knownTags) {
+        counts[tag] = 0;
+        try {
+            const re = new RegExp('<' + tag + '(?:\\s+[^>]*)?>', 'giu');
+            const matches = text.match(re);
+            if (matches) {
+                counts[tag] = matches.length;
+            }
+        } catch {}
+    }
+    // 汇总各主标签数量计算 total（cliches 与 clichés 互为别名，避免重复累加）
+    const countedKeys = new Set();
+    for (const [k, v] of Object.entries(counts)) {
+        const normKey = k.replace(/é/g, 'e');
+        if (!countedKeys.has(normKey)) {
+            countedKeys.add(normKey);
+            total += v;
+        }
+    }
+    counts.total = total;
+    return counts;
+}
+
+// 安全逻辑表达式求值器（不使用 eval，严格词法解析 + 递归下降 AST 求值）
+function evaluateConditionSafe(expr, counts) {
+    if (!expr || typeof expr !== 'string' || !expr.trim()) return true;
+
+    // 1. 全角字符与复合比较符标准化
+    let s = expr
+        .replace(/（/g, ' ( ')
+        .replace(/）/g, ' ) ')
+        .replace(/＞＝/g, ' >= ')
+        .replace(/＜＝/g, ' <= ')
+        .replace(/＝＝/g, ' == ')
+        .replace(/！＝/g, ' != ')
+        .replace(/＆＆/g, ' && ')
+        .replace(/｜｜/g, ' || ')
+        .replace(/＞/g, ' > ')
+        .replace(/＜/g, ' < ')
+        .replace(/＝/g, ' == ')
+        .replace(/＋/g, ' + ')
+        .replace(/－/g, ' - ')
+        .replace(/＊/g, ' * ');
+
+    // 2. 逻辑关键词标准化（支持中英文 OR, AND, NOT）
+    s = s.replace(/\b(?:OR|or)\b|(?:或者|或)/gu, ' || ')
+         .replace(/\b(?:AND|and)\b|(?:并且|且)/gu, ' && ')
+         .replace(/\b(?:NOT|not)\b|(?:非)/gu, ' ! ');
+
+    // 3. 单等号、单 &、单 | 容错为标准逻辑/比较符
+    s = s.replace(/(?<![><!=])=(?!=)/g, ' == ')
+         .replace(/(?<!&)&(?!&)/g, ' && ')
+         .replace(/(?<!\|)\|(?!\|)/g, ' || ');
+
+    // 4. 剥离标签角括号：<clichés> -> clichés
+    s = s.replace(/<([\p{L}\p{N}_]+)>/gu, ' $1 ');
+
+    // 5. 替换变量标识符为实际数值
+    const lowerCounts = {};
+    for (const [k, v] of Object.entries(counts || {})) {
+        lowerCounts[k.toLowerCase()] = Number(v) || 0;
+        if (k.includes('é')) {
+            lowerCounts[k.replace(/é/g, 'e').toLowerCase()] = Number(v) || 0;
+        }
+    }
+
+    s = s.replace(/[\p{L}\p{N}_]+/gu, (match) => {
+        const lower = match.toLowerCase();
+        if (lower in lowerCounts) {
+            return String(lowerCounts[lower]);
+        }
+        const noAccent = lower.replace(/é/g, 'e');
+        if (noAccent in lowerCounts) {
+            return String(lowerCounts[noAccent]);
+        }
+        if (/^\d+$/.test(match)) {
+            return match;
+        }
+        return '0';
+    });
+
+    // 6. Tokenize
+    const tokenRegex = /\s*(>=|<=|==|!=|&&|\|\||[><!+\-*/()]|\d+(?:\.\d+)?)\s*/g;
+    const tokens = [];
+    let lastIdx = 0;
+    let m;
+    while ((m = tokenRegex.exec(s)) !== null) {
+        if (m.index !== lastIdx) {
+            throw new Error('未识别的符号: ' + s.slice(lastIdx, m.index));
+        }
+        tokens.push(m[1]);
+        lastIdx = tokenRegex.lastIndex;
+    }
+    if (lastIdx !== s.length) {
+        throw new Error('未识别的符号: ' + s.slice(lastIdx));
+    }
+
+    // 7. Recursive descent parser
+    let pos = 0;
+    function peek() { return tokens[pos]; }
+    function consume(expected) {
+        const t = tokens[pos];
+        if (expected && t !== expected) throw new Error('期望 ' + expected + ' 但收到 ' + t);
+        pos++;
+        return t;
+    }
+
+    function parseOr() {
+        let left = parseAnd();
+        while (peek() === '||') {
+            consume('||');
+            const right = parseAnd();
+            left = (Boolean(left) || Boolean(right)) ? 1 : 0;
+        }
+        return left;
+    }
+
+    function parseAnd() {
+        let left = parseCompare();
+        while (peek() === '&&') {
+            consume('&&');
+            const right = parseCompare();
+            left = (Boolean(left) && Boolean(right)) ? 1 : 0;
+        }
+        return left;
+    }
+
+    function parseCompare() {
+        let left = parseAddSub();
+        const op = peek();
+        if (['>', '<', '>=', '<=', '==', '!='].includes(op)) {
+            consume(op);
+            const right = parseAddSub();
+            switch (op) {
+                case '>': return left > right ? 1 : 0;
+                case '<': return left < right ? 1 : 0;
+                case '>=': return left >= right ? 1 : 0;
+                case '<=': return left <= right ? 1 : 0;
+                case '==': return left === right ? 1 : 0;
+                case '!=': return left !== right ? 1 : 0;
+            }
+        }
+        return left;
+    }
+
+    function parseAddSub() {
+        let left = parseMulDiv();
+        while (peek() === '+' || peek() === '-') {
+            const op = consume();
+            const right = parseMulDiv();
+            left = op === '+' ? left + right : left - right;
+        }
+        return left;
+    }
+
+    function parseMulDiv() {
+        let left = parseUnary();
+        while (peek() === '*' || peek() === '/') {
+            const op = consume();
+            const right = parseUnary();
+            left = op === '*' ? left * right : (right === 0 ? 0 : left / right);
+        }
+        return left;
+    }
+
+    function parseUnary() {
+        if (peek() === '!') {
+            consume('!');
+            return !parseUnary() ? 1 : 0;
+        }
+        if (peek() === '-') {
+            consume('-');
+            return -parseUnary();
+        }
+        return parsePrimary();
+    }
+
+    function parsePrimary() {
+        const t = peek();
+        if (t === '(') {
+            consume('(');
+            const val = parseOr();
+            consume(')');
+            return val;
+        }
+        if (/^\d+(?:\.\d+)?$/.test(t)) {
+            consume();
+            return Number(t);
+        }
+        throw new Error('语法错误，无法解析: ' + t);
+    }
+
+    const res = parseOr();
+    if (pos < tokens.length) throw new Error('意外的多余符号: ' + tokens.slice(pos).join(' '));
+    return Boolean(res);
+}
+
+// 检查单条消息是否满足智能触发条件
+function checkSmartTrigger(messageId, settings, chat) {
+    const message = chat?.[messageId];
+    if (!message || typeof message.mes !== 'string') {
+        return { shouldTrigger: false, reason: '消息内容为空' };
+    }
+
+    const prevMesRounds = Number.isInteger(Number(settings.prevMesRounds)) && Number(settings.prevMesRounds) > 0
+        ? Number(settings.prevMesRounds)
+        : 0;
+
+    let maxRepeatRounds = 0;
+    if (settings.repeatEnabled && Array.isArray(settings.repeatRules)) {
+        for (const rule of settings.repeatRules) {
+            const rRounds = Number.isInteger(Number(rule?.rounds)) && Number(rule.rounds) > 0
+                ? Number(rule.rounds)
+                : 0;
+            if (rRounds > maxRepeatRounds) {
+                maxRepeatRounds = rRounds;
+            }
+        }
+    }
+
+    const neededRounds = Math.max(prevMesRounds, maxRepeatRounds);
+    const allPrevTexts = neededRounds > 0 ? getPreviousAiMessages(chat, messageId, neededRounds, settings) : [];
+
+    const processedText = buildTextForModel(message.mes, settings, allPrevTexts);
+
+    const conditionExpr = (settings.smartCondition || '').trim() || '<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)';
+    const knownTags = getKnownTags(settings, conditionExpr);
+    const tagCounts = countTagsInText(processedText, knownTags);
+
+    try {
+        const passed = evaluateConditionSafe(conditionExpr, tagCounts);
+        const countSummary = Object.entries(tagCounts)
+            .filter(([k]) => k !== 'cliches')
+            .map(([k, v]) => `${k}=${v}`)
+            .join(', ');
+        return {
+            shouldTrigger: passed,
+            tagCounts,
+            reason: `标记统计 [${countSummary}]，判定公式 [${conditionExpr}] => ${passed ? '达标触发' : '未达标静默'}`,
+        };
+    } catch (e) {
+        console.warn(`${LOG} 智能条件判定异常，安全降级触发:`, e);
+        return { shouldTrigger: true, tagCounts, reason: `语法解析异常 [${e.message}]，降级触发` };
+    }
+}
+
+// ===========================================================================
 // 事件处理
 // ===========================================================================
 
@@ -1059,6 +1362,16 @@ async function onCharacterMessageRendered(messageId) {
     const context = getContext();
     const message = context.chat?.[messageId];
     if (!message || message.is_user || message.is_system) return;
+
+    // 智能门禁判定
+    if (settings.autoTriggerMode === 'smart') {
+        const smartResult = checkSmartTrigger(Number(messageId), settings, context.chat);
+        if (!smartResult.shouldTrigger) {
+            console.debug(`${LOG} 智能门禁拦截 (消息 #${messageId}): ${smartResult.reason}`);
+            return;
+        }
+        console.log(`${LOG} 智能门禁通过 (消息 #${messageId}): ${smartResult.reason}，启动去八股。`);
+    }
 
     try {
         await declicheMessage(Number(messageId));
@@ -1471,10 +1784,34 @@ function bindRepeatEvents() {
 // 设置 UI — 加载与绑定
 // ===========================================================================
 
+function updateSmartConditionPreview() {
+    const cond = String($('#decliche_smart_condition').val() || '').trim();
+    const $prev = $('#decliche_smart_preview');
+    if (!cond) {
+        $prev.addClass('dc-hidden');
+        return;
+    }
+    $prev.removeClass('dc-hidden');
+    try {
+        const testCounts = { 'clichés': 2, 'cliches': 2, 'repeat': 1, 'total': 3 };
+        const res = evaluateConditionSafe(cond, testCounts);
+        $prev.removeClass('dc-preview-invalid').addClass('dc-preview-valid')
+             .text(`✓ 语法合法（示例：clichés=2, repeat=1, total=3 时 => ${res ? '触发' : '静默'}）`);
+    } catch (e) {
+        $prev.removeClass('dc-preview-valid').addClass('dc-preview-invalid')
+             .text(`✗ 语法错误: ${e.message}`);
+    }
+}
+
 function loadSettingsUI() {
     const settings = getSettings();
     $('#decliche_enabled').prop('checked', settings.enabled);
     $('#decliche_auto_mode').prop('checked', settings.autoMode);
+    $('#decliche_auto_sub').toggleClass('dc-hidden', !settings.autoMode);
+    $('#decliche_auto_trigger_mode').val(settings.autoTriggerMode || 'smart');
+    $('#decliche_smart_config').toggleClass('dc-hidden', settings.autoTriggerMode === 'always');
+    $('#decliche_smart_condition').val(settings.smartCondition || '<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)');
+    updateSmartConditionPreview();
     $('#decliche_model').val(settings.model || '');
     $('#decliche_prompt_post_processing').val(settings.promptPostProcessing || 'default');
     $('#decliche_reasoning_effort').val(settings.reasoningEffort || 'default');
@@ -1526,6 +1863,30 @@ function bindSettingsEvents() {
 
     $('#decliche_auto_mode').on('change', function () {
         settings.autoMode = $(this).prop('checked');
+        $('#decliche_auto_sub').toggleClass('dc-hidden', !settings.autoMode);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_auto_trigger_mode').on('change', function () {
+        settings.autoTriggerMode = $(this).val() === 'always' ? 'always' : 'smart';
+        $('#decliche_smart_config').toggleClass('dc-hidden', settings.autoTriggerMode === 'always');
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_smart_preset').on('change', function () {
+        const val = $(this).val();
+        if (val) {
+            $('#decliche_smart_condition').val(val);
+            settings.smartCondition = val;
+            updateSmartConditionPreview();
+            saveSettingsDebounced();
+            $(this).val('');
+        }
+    });
+
+    $('#decliche_smart_condition').on('input', function () {
+        settings.smartCondition = String($(this).val());
+        updateSmartConditionPreview();
         saveSettingsDebounced();
     });
 

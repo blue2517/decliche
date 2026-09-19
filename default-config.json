@@ -5,6 +5,8 @@
     "config": {
         "enabled": false,
         "autoMode": false,
+        "autoTriggerMode": "smart",
+        "smartCondition": "<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)",
         "profileId": "",
         "model": "",
         "promptPostProcessing": "default",
