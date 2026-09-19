@@ -24,6 +24,15 @@ const DEFAULT_REGEX_RULE = {
     replace: '<clichés>$1</clichés>',
 };
 
+// 默认高频词/重复词标记规则
+const DEFAULT_REPEAT_RULE = {
+    find: '温热|发颤|紧绷',
+    minCount: 2,
+    rounds: 0,
+    mode: 'individual',
+    tag: '',
+};
+
 // 默认提示词链。核心约束：思考写在 <think> 内，修改指令写在 <edits> 内，绝不重写全文。
 const DEFAULT_PROMPTS = [
     {
@@ -150,6 +159,12 @@ const defaultSettings = {
     // 待优化正文正则处理：在发送给模型审阅前，对待优化文本进行正则查找替换（如标记八股、预处理等）
     regexEnabled: false,
     regexRules: [structuredClone(DEFAULT_REGEX_RULE)],
+    // 前文参考设置（0 = 关闭，1~20 = 抓取前 n 轮 AI 回复注入 {{prev_mes}}）
+    prevMesRounds: 0,
+    // 待优化正文高频词/重复词检测：按词频阈值自动打标，支持按词独立计数或整条合并计数
+    repeatEnabled: false,
+    repeatTag: 'repeat',
+    repeatRules: [structuredClone(DEFAULT_REPEAT_RULE)],
     // 最近一次导出的配置快照（备份）。点"恢复上次导出"即从此还原。
     // 浏览器无法写入扩展文件夹，所以备份持久化在扩展设置里（随 ST 设置保存）。
     lastExport: null,
@@ -162,6 +177,7 @@ const CONFIG_KEYS = [
     'extractEnabled', 'extractTags', 'excludeEnabled', 'excludeTags',
     'purgeEnabled', 'purgeRules',
     'regexEnabled', 'regexRules',
+    'prevMesRounds', 'repeatEnabled', 'repeatTag', 'repeatRules',
     'prompts',
 ];
 
@@ -220,6 +236,22 @@ function getSettings() {
         } else {
             s.purgeRules = [{ start: '<!--', end: '-->' }];
         }
+    }
+    // repeatRules 缺失时填充默认值，并平滑兼容缺省 rounds 的旧配置
+    if (!Array.isArray(s.repeatRules) || s.repeatRules.length === 0) {
+        s.repeatRules = [structuredClone(DEFAULT_REPEAT_RULE)];
+    } else {
+        for (const r of s.repeatRules) {
+            if (r.rounds === undefined) {
+                r.rounds = (s.repeatIncludeHistory && s.prevMesRounds) ? Number(s.prevMesRounds) : 0;
+            }
+        }
+    }
+    if (s.prevMesRounds === undefined) {
+        s.prevMesRounds = 0;
+    }
+    if (s.repeatTag === undefined) {
+        s.repeatTag = 'repeat';
     }
     return s;
 }
@@ -288,6 +320,21 @@ function applyImportedConfig(settings, raw) {
                 .map((r) => ({
                     find: String(r.find ?? ''),
                     replace: String(r.replace ?? ''),
+                }));
+        },
+        prevMesRounds: (v) => (Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : 0),
+        repeatEnabled: (v) => Boolean(v),
+        repeatTag: (v) => String(v ?? 'repeat'),
+        repeatRules: (v) => {
+            if (!Array.isArray(v)) return null;
+            return v
+                .filter((r) => r && typeof r === 'object')
+                .map((r) => ({
+                    find: String(r.find ?? ''),
+                    minCount: Number.isInteger(Number(r.minCount)) && Number(r.minCount) > 0 ? Number(r.minCount) : 2,
+                    rounds: Number.isInteger(Number(r.rounds)) && Number(r.rounds) >= 0 ? Number(r.rounds) : 0,
+                    mode: r.mode === 'merged' ? 'merged' : 'individual',
+                    tag: String(r.tag ?? ''),
                 }));
         },
         temperature: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.temperature),
@@ -386,13 +433,38 @@ function looseFind(text, search) {
     return { index: -1, length: 0 };
 }
 
-// 脱去可能被大模型在 <old> 或 <new> 中带入的临时标记标签（如 <clichés>）
-function stripInjectedTags(s) {
-    if (!s || typeof s !== 'string') return s;
-    return s.replace(/<\/?clich[eé]s>/gi, '');
+// 从标签字符串或模板中提取纯标签名（如 <repeat>$1</repeat> 或 repeat -> repeat）
+function extractTagName(tagInput) {
+    if (!tagInput || typeof tagInput !== 'string') return '';
+    const m = tagInput.match(/<\/?([a-zA-Z0-9_\-一-龥]+)/);
+    return m ? m[1] : tagInput.trim().replace(/[<>]/g, '');
 }
 
-function applyEditBlocks(text, blocks) {
+// 脱去可能被大模型在 <old> 或 <new> 中带入的临时标记标签（如 <clichés>、<repeat>）
+function stripInjectedTags(s, settings = null) {
+    if (!s || typeof s !== 'string') return s;
+    const tagNames = new Set(['clich[eé]s', 'cliches', 'repeat']);
+    if (settings) {
+        const defaultTag = extractTagName(settings.repeatTag);
+        if (defaultTag) tagNames.add(escapeRegex(defaultTag));
+        if (Array.isArray(settings.repeatRules)) {
+            for (const r of settings.repeatRules) {
+                const rTag = extractTagName(r?.tag);
+                if (rTag) tagNames.add(escapeRegex(rTag));
+            }
+        }
+    }
+    const tagPattern = Array.from(tagNames).filter(Boolean).join('|');
+    if (!tagPattern) return s;
+    try {
+        const re = new RegExp(`</?(?:${tagPattern})(?:\\s[^>]*)?>`, 'gi');
+        return s.replace(re, '');
+    } catch {
+        return s.replace(/<\/?(clich[eé]s|repeat)>/gi, '');
+    }
+}
+
+function applyEditBlocks(text, blocks, settings = null) {
     let result = text;
     let applied = 0;
     let failed = 0;
@@ -400,14 +472,14 @@ function applyEditBlocks(text, blocks) {
 
     for (const block of blocks) {
         let { search, replace } = block;
-        // 清理 replace 中可能残留的 <clichés> 标记，避免污染最终正文
-        replace = stripInjectedTags(replace);
+        // 清理 replace 中可能残留的临时标记，避免污染最终正文
+        replace = stripInjectedTags(replace, settings);
 
         let firstIdx = result.indexOf(search);
 
-        // 如果直接查找失败，尝试脱去大模型可能从提示词带入的 <clichés> 标记
+        // 如果直接查找失败，尝试脱去大模型可能从提示词带入的临时标记
         if (firstIdx === -1) {
-            const cleanSearch = stripInjectedTags(search);
+            const cleanSearch = stripInjectedTags(search, settings);
             if (cleanSearch !== search) {
                 firstIdx = result.indexOf(cleanSearch);
                 if (firstIdx !== -1) {
@@ -420,7 +492,7 @@ function applyEditBlocks(text, blocks) {
             let targetSearch = search;
             let looseIdx = looseFind(result, targetSearch);
             if (looseIdx.index === -1) {
-                const cleanSearch = stripInjectedTags(search);
+                const cleanSearch = stripInjectedTags(search, settings);
                 if (cleanSearch !== search) {
                     looseIdx = looseFind(result, cleanSearch);
                     if (looseIdx.index !== -1) {
@@ -482,7 +554,7 @@ function parseTagList(raw) {
 //   - "结束配最近开始" 会忽略杂散开始标签，只取真正成对的那段。
 // 实现：在捕获体里用负向先行 (?!<tag) 禁止再出现同名开始标签，等效于让结束标签
 // 锚定到最近的前一个开始标签。
-function buildTextForModel(originalText, settings) {
+function buildTextForModel(originalText, settings, prevTexts = [], isHistory = false) {
     const extractTags = settings.extractEnabled ? parseTagList(settings.extractTags) : [];
     const excludeTags = settings.excludeEnabled ? parseTagList(settings.excludeTags) : [];
 
@@ -530,9 +602,19 @@ function buildTextForModel(originalText, settings) {
         }
     }
 
-    // 4) 正则处理（最后执行）：在交给模型审阅前对待优化正文执行正则替换（如标记八股标签）
+    // 如果只是历史消息净化，到此结束（不执行后续的正则替换和高频词打标）
+    if (isHistory) {
+        return text;
+    }
+
+    // 4) 正则处理：在交给模型审阅前对待优化正文执行正则替换（如标记八股标签）
     if (settings.regexEnabled && Array.isArray(settings.regexRules)) {
         text = applyRegexRules(text, settings.regexRules);
+    }
+
+    // 5) 高频词/重复词检测与打标
+    if (settings.repeatEnabled && Array.isArray(settings.repeatRules)) {
+        text = applyRepeatRules(text, prevTexts, settings);
     }
 
     return text;
@@ -575,6 +657,171 @@ function applyRegexRules(text, rules) {
         }
     }
     return result;
+}
+
+// 计算正则表达式在指定文本中的命中次数
+function countRegexMatches(re, str) {
+    if (!str || !re) return 0;
+    try {
+        let flags = re.flags;
+        if (!flags.includes('g')) flags += 'g';
+        const clone = new RegExp(re.source, flags);
+        const matches = str.match(clone);
+        return matches ? matches.length : 0;
+    } catch {
+        return 0;
+    }
+}
+
+// 构造替换模板（如 <repeat>$&</repeat>）
+function buildReplaceTemplate(tagConfig, defaultTag) {
+    const rawTag = (tagConfig || defaultTag || 'repeat').trim();
+    if (!rawTag) return '<repeat>$&</repeat>';
+    // 如果用户填了完整模板，如 <clichés>$1</clichés> 或 <repeat>$&</repeat>
+    if (rawTag.includes('<') && rawTag.includes('>')) {
+        if (rawTag.includes('$1') || rawTag.includes('$&')) {
+            return rawTag;
+        }
+        // 如果用户只填了类似 <repeat>，转换为 <repeat>$&</repeat>
+        const cleanTag = rawTag.replace(/[<>/]/g, '').trim() || 'repeat';
+        return `<${cleanTag}>$&</${cleanTag}>`;
+    }
+    // 普通标签名，默认用 $& 全量包裹
+    return `<${rawTag}>$&</${rawTag}>`;
+}
+
+// 执行对待优化文本的高频词/重复词检测与条件打标
+function applyRepeatRules(text, prevTexts, settings) {
+    if (!text || !Array.isArray(settings.repeatRules) || settings.repeatRules.length === 0) {
+        return text;
+    }
+
+    const defaultTag = (settings.repeatTag || 'repeat').trim();
+    let result = text;
+
+    for (const rule of settings.repeatRules) {
+        const findStr = (rule?.find ?? '').trim();
+        if (!findStr) continue;
+
+        const minCount = Number.isInteger(Number(rule?.minCount)) && Number(rule.minCount) > 0
+            ? Number(rule.minCount)
+            : 2;
+        const rounds = Number.isInteger(Number(rule?.rounds)) && Number(rule.rounds) > 0
+            ? Number(rule.rounds)
+            : 0;
+        const mode = rule?.mode === 'merged' ? 'merged' : 'individual';
+        const replaceTpl = buildReplaceTemplate(rule?.tag, defaultTag);
+
+        // 每条规则按自身设定的前文轮数 rounds 截取历史切片（0 为仅本回合，不截取任何前文）
+        const rulePrevTexts = rounds > 0 && Array.isArray(prevTexts) ? prevTexts.slice(-rounds) : [];
+
+        let re;
+        try {
+            re = parseRegexPattern(findStr);
+        } catch (e) {
+            console.warn(`${LOG} 高频词正则解析失败 [${findStr}]:`, e);
+            continue;
+        }
+        if (!re) continue;
+
+        if (mode === 'merged') {
+            // ==================== 模式 A: 整条合并计数 (适合句式/模式) ====================
+            const currentMatchCount = countRegexMatches(re, text);
+            let totalCount = currentMatchCount;
+
+            if (rulePrevTexts.length > 0) {
+                for (const pText of rulePrevTexts) {
+                    totalCount += countRegexMatches(re, pText);
+                }
+            }
+
+            // 若整条正则总命中次数 >= minCount，并且在本回合中有命中，将本回合命中的文本打上包裹标签
+            if (totalCount >= minCount && currentMatchCount > 0) {
+                try {
+                    let flags = re.flags;
+                    if (!flags.includes('g')) flags += 'g';
+                    const runRe = new RegExp(re.source, flags);
+                    result = result.replace(runRe, (match, p1) => {
+                        if (replaceTpl.includes('$1') && p1 !== undefined) {
+                            return replaceTpl.replace(/\$1/g, p1);
+                        }
+                        return replaceTpl.replace(/\$(?:&|1)/g, match);
+                    });
+                } catch (e) {
+                    console.warn(`${LOG} 句式高频合并打标执行失败 [${findStr}]:`, e);
+                }
+            }
+        } else {
+            // ==================== 模式 B: 按词独立计数 (适合 词1|词2|词3 批量词汇) ====================
+            let flags = re.flags;
+            if (!flags.includes('g')) flags += 'g';
+            const runRe = new RegExp(re.source, flags);
+            const currentMatches = text.match(runRe) || [];
+            if (currentMatches.length === 0) continue;
+
+            // 统计本回合中匹配到的每个具体词汇的出现次数
+            const wordCounts = new Map();
+            for (const w of currentMatches) {
+                wordCounts.set(w, (wordCounts.get(w) || 0) + 1);
+            }
+
+            // 统计该规则对应前文历史中这些词汇的出现次数
+            if (rulePrevTexts.length > 0) {
+                for (const pText of rulePrevTexts) {
+                    const histMatches = pText.match(new RegExp(re.source, flags)) || [];
+                    for (const w of histMatches) {
+                        if (wordCounts.has(w)) {
+                            wordCounts.set(w, wordCounts.get(w) + 1);
+                        }
+                    }
+                }
+            }
+
+            // 筛选出总频次 >= minCount 的具体词汇
+            const qualifiedWords = [];
+            for (const [w, cnt] of wordCounts.entries()) {
+                if (cnt >= minCount) {
+                    qualifiedWords.push(w);
+                }
+            }
+
+            // 按词长降序排列后依次打标，避免短词干扰长词
+            if (qualifiedWords.length > 0) {
+                qualifiedWords.sort((a, b) => b.length - a.length);
+                for (const w of qualifiedWords) {
+                    try {
+                        const wordRe = new RegExp(escapeRegex(w), 'gu');
+                        result = result.replace(wordRe, (match) => {
+                            return replaceTpl.replace(/\$(?:&|1)/g, match);
+                        });
+                    } catch (e) {
+                        console.warn(`${LOG} 独立词汇高频打标失败 [${w}]:`, e);
+                    }
+                }
+            }
+        }
+    }
+
+    return result;
+}
+
+// 提取当前消息之前的前 n 轮 AI 回复，并剔除思考与净化符号
+function getPreviousAiMessages(chat, currentMessageId, rounds, settings) {
+    if (!Array.isArray(chat) || currentMessageId <= 0 || rounds <= 0) return [];
+    const prevTexts = [];
+    for (let i = currentMessageId - 1; i >= 0; i--) {
+        const msg = chat[i];
+        if (!msg) continue;
+        if (!msg.is_user && !msg.is_system && typeof msg.mes === 'string' && msg.mes.trim()) {
+            // 对历史消息进行净化（排除 excludeTags / purgeRules，提取 extractTags，但不执行本回合的正则与高频词打标）
+            const cleaned = buildTextForModel(msg.mes, settings, [], true);
+            if (cleaned.trim()) {
+                prevTexts.unshift(cleaned.trim());
+            }
+            if (prevTexts.length >= rounds) break;
+        }
+    }
+    return prevTexts;
 }
 
 // ===========================================================================
@@ -620,19 +867,45 @@ async function declicheMessageInner(messageId) {
         return false;
     }
 
-    // 依据提取/排除设置，得到喂给模型的正文（替换仍作用于完整原文）
-    const textForModel = buildTextForModel(originalText, settings);
+    // 计算前文 AI 历史回复所需的最大轮数（取 {{prev_mes}} 与各条高频词规则所设轮数的最大值，0 为关闭）
+    const prevMesRounds = Number.isInteger(Number(settings.prevMesRounds)) && Number(settings.prevMesRounds) > 0
+        ? Number(settings.prevMesRounds)
+        : 0;
+
+    let maxRepeatRounds = 0;
+    if (settings.repeatEnabled && Array.isArray(settings.repeatRules)) {
+        for (const rule of settings.repeatRules) {
+            const rRounds = Number.isInteger(Number(rule?.rounds)) && Number(rule.rounds) > 0
+                ? Number(rule.rounds)
+                : 0;
+            if (rRounds > maxRepeatRounds) {
+                maxRepeatRounds = rRounds;
+            }
+        }
+    }
+
+    const neededRounds = Math.max(prevMesRounds, maxRepeatRounds);
+    const allPrevTexts = neededRounds > 0 ? getPreviousAiMessages(chat, messageId, neededRounds, settings) : [];
+
+    // {{prev_mes}} 按其自身设定的轮数精确截取最近 prevMesRounds 轮
+    const prevMesTexts = prevMesRounds > 0 ? allPrevTexts.slice(-prevMesRounds) : [];
+    const prevMesText = prevMesTexts.join('\n\n');
+
+    // 依据提取/排除设置与前文历史（各规则依自身 rounds 截取），得到喂给模型的正文（替换仍作用于完整原文）
+    const textForModel = buildTextForModel(originalText, settings, allPrevTexts);
     if (!textForModel.trim()) {
         toastr.info('按当前提取/排除设置，没有可处理的正文。', LOG);
         return false;
     }
 
-    // 组装消息链，替换 {{mes}} 占位符
+    // 组装消息链，替换 {{mes}} 与 {{prev_mes}} 占位符
     const messages = settings.prompts
         .filter((p) => p && typeof p.content === 'string')
         .map((p) => ({
             role: p.role || 'user',
-            content: p.content.replace(/\{\{mes\}\}/g, textForModel),
+            content: p.content
+                .replace(/\{\{mes\}\}/g, textForModel)
+                .replace(/\{\{prev_mes\}\}/g, prevMesText),
         }));
 
     if (messages.length === 0) {
@@ -690,7 +963,7 @@ async function declicheMessageInner(messageId) {
         return false;
     }
 
-    const { result, applied, failed, details } = applyEditBlocks(originalText, blocks);
+    const { result, applied, failed, details } = applyEditBlocks(originalText, blocks, settings);
     console.log('应用详情:', details);
     console.log(`应用 ${applied} 处，失败 ${failed} 处`);
     console.groupEnd();
@@ -878,6 +1151,8 @@ function renderPromptDesigner() {
         // 对游离节点会崩（Cannot read properties of null）。用 class 控制更稳。
         const hasMes = /\{\{mes\}\}/.test(prompt.content || '');
         $item.find('.dc-mes-flag').toggleClass('dc-hidden', !hasMes);
+        const hasPrevMes = /\{\{prev_mes\}\}/.test(prompt.content || '');
+        $item.find('.dc-prev-mes-flag').toggleClass('dc-hidden', !hasPrevMes);
     });
 
     // 至少一条含 {{mes}} 的校验提示
@@ -904,6 +1179,8 @@ function bindPromptDesignerEvents() {
         settings.prompts[index].content = String($(this).val());
         const hasMes = /\{\{mes\}\}/.test(settings.prompts[index].content);
         $item.find('.dc-mes-flag').toggleClass('dc-hidden', !hasMes);
+        const hasPrevMes = /\{\{prev_mes\}\}/.test(settings.prompts[index].content);
+        $item.find('.dc-prev-mes-flag').toggleClass('dc-hidden', !hasPrevMes);
         const anyMes = settings.prompts.some((p) => /\{\{mes\}\}/.test(p.content || ''));
         $list.toggleClass('dc-missing-mes', !anyMes);
         saveSettingsDebounced();
@@ -1098,6 +1375,99 @@ function bindRegexEvents() {
 }
 
 // ===========================================================================
+// 设置 UI — 待优化正文高频词/重复词检测
+// ===========================================================================
+
+function renderRepeatRules() {
+    const settings = getSettings();
+    const $list = $('#decliche_repeat_list');
+    $list.empty();
+
+    const tpl = document.getElementById('decliche_repeat_item_tpl');
+    if (!tpl) return;
+
+    if (!Array.isArray(settings.repeatRules) || settings.repeatRules.length === 0) {
+        settings.repeatRules = [structuredClone(DEFAULT_REPEAT_RULE)];
+    }
+
+    settings.repeatRules.forEach((rule, index) => {
+        const node = tpl.content.firstElementChild.cloneNode(true);
+        const $item = $(node);
+        $item.attr('data-index', index);
+        $item.find('.dc-repeat-find').val(rule.find ?? '');
+        $item.find('.dc-repeat-min-count').val(rule.minCount ?? 2);
+        $item.find('.dc-repeat-rounds').val(rule.rounds ?? 0);
+        $item.find('.dc-repeat-mode').val(rule.mode ?? 'individual');
+        $list.append($item);
+    });
+}
+
+function bindRepeatEvents() {
+    const settings = getSettings();
+    const $list = $('#decliche_repeat_list');
+
+    // 查找正则/多词输入
+    $list.on('input', '.dc-repeat-find', function () {
+        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        if (settings.repeatRules[index]) {
+            settings.repeatRules[index].find = String($(this).val());
+            saveSettingsDebounced();
+        }
+    });
+
+    // 频次阈值输入
+    $list.on('input', '.dc-repeat-min-count', function () {
+        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        if (settings.repeatRules[index]) {
+            const val = parseInt($(this).val(), 10);
+            settings.repeatRules[index].minCount = Number.isInteger(val) && val > 0 ? val : 2;
+            saveSettingsDebounced();
+        }
+    });
+
+    // 前文轮数输入（0 为仅本回合，1~20 为回溯轮数）
+    $list.on('input', '.dc-repeat-rounds', function () {
+        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        if (settings.repeatRules[index]) {
+            const val = parseInt($(this).val(), 10);
+            settings.repeatRules[index].rounds = Number.isInteger(val) && val >= 0 ? val : 0;
+            saveSettingsDebounced();
+        }
+    });
+
+    // 计数方式选择
+    $list.on('change', '.dc-repeat-mode', function () {
+        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        if (settings.repeatRules[index]) {
+            settings.repeatRules[index].mode = $(this).val() === 'merged' ? 'merged' : 'individual';
+            saveSettingsDebounced();
+        }
+    });
+
+    // 删除规则
+    $list.on('click', '.dc-del-repeat', function () {
+        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        if (settings.repeatRules.length <= 1) {
+            settings.repeatRules = [{ find: '', minCount: 2, rounds: 0, mode: 'individual', tag: '' }];
+            renderRepeatRules();
+            saveSettingsDebounced();
+            return;
+        }
+        settings.repeatRules.splice(index, 1);
+        saveSettingsDebounced();
+        renderRepeatRules();
+    });
+
+    // 新增规则
+    $('#decliche_add_repeat').on('click', function () {
+        if (!Array.isArray(settings.repeatRules)) settings.repeatRules = [];
+        settings.repeatRules.push({ find: '', minCount: 2, rounds: 0, mode: 'individual', tag: '' });
+        saveSettingsDebounced();
+        renderRepeatRules();
+    });
+}
+
+// ===========================================================================
 // 设置 UI — 加载与绑定
 // ===========================================================================
 
@@ -1117,12 +1487,17 @@ function loadSettingsUI() {
     $('#decliche_exclude_tags').val(settings.excludeTags || '');
     $('#decliche_purge_enabled').prop('checked', settings.purgeEnabled);
     $('#decliche_regex_enabled').prop('checked', settings.regexEnabled);
+    $('#decliche_repeat_enabled').prop('checked', settings.repeatEnabled);
+    $('#decliche_repeat_tag').val(settings.repeatTag || 'repeat');
+    $('#decliche_prev_mes_rounds').val(settings.prevMesRounds ?? 0);
     $('#decliche_extract_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.extractEnabled);
     $('#decliche_exclude_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.excludeEnabled);
     $('#decliche_purge_fields').toggleClass('dc-hidden', !settings.purgeEnabled);
     $('#decliche_regex_fields').toggleClass('dc-hidden', !settings.regexEnabled);
+    $('#decliche_repeat_fields').toggleClass('dc-hidden', !settings.repeatEnabled);
     renderPurgeRules();
     renderRegexRules();
+    renderRepeatRules();
     populateProfiles();
     renderPromptDesigner();
     refreshBackupInfo();
@@ -1249,8 +1624,26 @@ function bindSettingsEvents() {
         saveSettingsDebounced();
     });
 
+    $('#decliche_repeat_enabled').on('change', function () {
+        settings.repeatEnabled = $(this).prop('checked');
+        $('#decliche_repeat_fields').toggleClass('dc-hidden', !settings.repeatEnabled);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_repeat_tag').on('input', function () {
+        settings.repeatTag = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_prev_mes_rounds').on('input', function () {
+        const val = parseInt($(this).val(), 10);
+        settings.prevMesRounds = Number.isInteger(val) && val >= 0 ? val : 0;
+        saveSettingsDebounced();
+    });
+
     bindPurgeEvents();
     bindRegexEvents();
+    bindRepeatEvents();
     bindPromptDesignerEvents();
     bindConfigIOEvents();
 }

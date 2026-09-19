@@ -315,6 +315,66 @@
     color: #fff;
 }
 
+/* ---------- 高频词检测 ---------- */
+#decliche_settings .dc-repeat-container {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+#decliche_settings .dc-repeat-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+#decliche_settings .dc-repeat-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--dc-border);
+    border-radius: var(--dc-radius);
+    background: rgba(0, 0, 0, 0.15);
+}
+
+#decliche_settings .dc-repeat-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1 1 auto;
+}
+
+#decliche_settings .dc-repeat-find {
+    font-family: monospace;
+    font-size: 0.85em;
+    line-height: 1.4;
+    resize: vertical;
+}
+
+#decliche_settings .dc-repeat-params {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px;
+}
+
+#decliche_settings .dc-field-sm {
+    flex: 0 0 95px;
+}
+
+#decliche_settings .dc-del-repeat {
+    height: 32px;
+    width: 32px;
+    margin-top: 22px;
+    flex: 0 0 auto;
+}
+
+#decliche_settings .dc-del-repeat:hover {
+    background: var(--fullred, #c0392b);
+    color: #fff;
+}
+
 /* ---------- 自定义开关 ---------- */
 #decliche_settings .dc-switch {
     display: flex;
@@ -419,6 +479,16 @@
     font-size: 0.72em;
     font-family: var(--monoFontFamily, monospace);
     background: var(--dc-accent);
+    color: #fff;
+    padding: 2px 6px;
+    border-radius: 4px;
+    opacity: 0.9;
+}
+
+#decliche_settings .dc-prev-mes-flag {
+    font-size: 0.72em;
+    font-family: var(--monoFontFamily, monospace);
+    background: #17a2b8;
     color: #fff;
     padding: 2px 6px;
     border-radius: 4px;

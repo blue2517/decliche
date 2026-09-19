@@ -201,9 +201,47 @@
                 </div>
                 <div class="dc-card">
                     <div class="dc-card-title">
+                        <i class="fa-solid fa-arrows-rotate"></i> 高频 / 重复词检测
+                        <span class="dc-title-actions">
+                            <span class="dc-help" title="统计词汇或句式在指定范围内的出现频次。当频次达到阈值 m 时，在待处理文本中用指定标签包裹（如 <repeat>温热</repeat>），未达到则不打标。&#10;支持独立计数（适合 词1|词2 批量设置）与合并计数（适合句式模式）。&#10;注意：仅影响发送给模型的审阅文本，替换时标签会被自动剥离，不污染聊天记录。">
+                                <i class="fa-solid fa-circle-question"></i>
+                            </span>
+                        </span>
+                    </div>
+                    <label class="dc-switch">
+                        <input type="checkbox" id="decliche_repeat_enabled">
+                        <span class="dc-switch-track"></span>
+                        <span class="dc-switch-label">
+                            <b>启用高频词检测</b>
+                            <small>超出频次阈值的词汇或句式将被打上包裹标签发送给模型审阅</small>
+                        </span>
+                    </label>
+                    <div id="decliche_repeat_fields" class="dc-repeat-container">
+                        <div class="dc-grid2">
+                            <div class="dc-field">
+                                <label>默认包裹标签</label>
+                                <input type="text" id="decliche_repeat_tag" class="text_pole"
+                                    placeholder="例如：repeat 或 <repeat>$1</repeat>">
+                                <small class="dc-hint">可填标签名（默认 repeat）或含 $1/$&amp; 的完整包裹模板。</small>
+                            </div>
+                            <div class="dc-field">
+                                <label>提示词前文参考轮数 ({{prev_mes}})</label>
+                                <input type="number" id="decliche_prev_mes_rounds" class="text_pole" min="0" max="20" step="1" value="0">
+                                <small class="dc-hint">控制注入到 {{prev_mes}} 占位符的前文 AI 轮数（0 为关闭，1~20 为轮数）。</small>
+                            </div>
+                        </div>
+                        <div id="decliche_repeat_list" class="dc-repeat-list"></div>
+                        <div id="decliche_add_repeat" class="dc-btn dc-btn-ghost dc-btn-sm">
+                            <i class="fa-solid fa-plus"></i> 添加频次规则
+                        </div>
+                    </div>
+                    <small class="dc-hint">支持 <code>/pattern/flags</code> 或 <code>词1|词2</code> 正则。每条规则独立设定阈值 m、前文轮数 n（0为仅本回合）与计数方式。</small>
+                </div>
+                <div class="dc-card">
+                    <div class="dc-card-title">
                         <i class="fa-solid fa-wand-magic-sparkles"></i> 提示词设计器
                         <span class="dc-title-actions">
-                            <span class="dc-help" title="按顺序发送给去八股模型的消息列表。可新增、删除、调整角色与顺序。&#10;占位符 {{mes}} 会被替换为待处理的正文。">
+                            <span class="dc-help" title="按顺序发送给去八股模型的消息列表。可新增、删除、调整角色与顺序。&#10;可用占位符：{{mes}}（待处理正文）、{{prev_mes}}（前文 AI 回复参考）。">
                                 <i class="fa-solid fa-circle-question"></i>
                             </span>
                         </span>
@@ -217,7 +255,7 @@
                         </div>
                     </div>
                     <div id="decliche_prompt_list" class="dc-prompt-list"></div>
-                    <small class="dc-hint">至少有一条消息须包含 <code>{{mes}}</code> 占位符，否则模型拿不到正文。</small>
+                    <small class="dc-hint">至少有一条消息须包含 <code>{{mes}}</code> 占位符。支持使用 <code>{{prev_mes}}</code> 引入前文参考。</small>
                 </div>
 
                 <div class="dc-card">
@@ -264,6 +302,7 @@
             <span class="dc-prompt-name" contenteditable="false"></span>
             <span class="dc-spacer"></span>
             <span class="dc-mes-flag" title="该消息包含 {{mes}} 正文占位符">{{mes}}</span>
+            <span class="dc-prev-mes-flag dc-hidden" title="该消息包含 {{prev_mes}} 前文参考占位符">{{prev_mes}}</span>
             <div class="dc-prompt-ctrls">
                 <div class="dc-mini-btn dc-move-up" title="上移"><i class="fa-solid fa-arrow-up"></i></div>
                 <div class="dc-mini-btn dc-move-down" title="下移"><i class="fa-solid fa-arrow-down"></i></div>
@@ -305,6 +344,38 @@
             </div>
         </div>
         <div class="dc-mini-btn dc-del-regex" title="删除">
+            <i class="fa-solid fa-xmark"></i>
+        </div>
+    </div>
+</template>
+
+<!-- 单条高频词规则模板 -->
+<template id="decliche_repeat_item_tpl">
+    <div class="dc-repeat-item">
+        <div class="dc-repeat-fields">
+            <div class="dc-field dc-grow">
+                <label>查找正则 / 词汇组合 <small>(支持 /pattern/flags 或 词1|词2)</small></label>
+                <textarea class="text_pole dc-repeat-find" rows="2" placeholder="例如：温热|发颤|紧绷 或 不是[^\s，。！？]+而是[^\s，。！？]+"></textarea>
+            </div>
+            <div class="dc-row dc-repeat-params">
+                <div class="dc-field dc-field-sm">
+                    <label>频次阈值 m</label>
+                    <input type="number" class="text_pole dc-repeat-min-count" min="1" max="100" step="1" value="2" title="频次 >= m 时触发包裹">
+                </div>
+                <div class="dc-field dc-field-sm">
+                    <label>前文轮数 n</label>
+                    <input type="number" class="text_pole dc-repeat-rounds" min="0" max="20" step="1" value="0" title="0 为仅限本回合，1~20 为回溯前 n 轮 AI 回复叠加统计">
+                </div>
+                <div class="dc-field dc-grow">
+                    <label>计数方式</label>
+                    <select class="text_pole dc-repeat-mode">
+                        <option value="individual">按词独立计数 (批量词汇)</option>
+                        <option value="merged">整条合并计数 (句式/模式)</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+        <div class="dc-mini-btn dc-del-repeat" title="删除">
             <i class="fa-solid fa-xmark"></i>
         </div>
     </div>
