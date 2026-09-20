@@ -140,6 +140,7 @@ const defaultSettings = {
     autoMode: false,
     autoTriggerMode: 'smart',
     smartCondition: '<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)',
+    maxRetries: 0,
     profileId: '',
     model: '',
     promptPostProcessing: 'default',
@@ -174,7 +175,7 @@ const defaultSettings = {
 
 // 用户可改、且参与导入/导出的配置字段。lastExport 自身不计入（避免自我嵌套）。
 const CONFIG_KEYS = [
-    'enabled', 'autoMode', 'autoTriggerMode', 'smartCondition', 'profileId', 'model', 'promptPostProcessing', 'reasoningEffort',
+    'enabled', 'autoMode', 'autoTriggerMode', 'smartCondition', 'maxRetries', 'profileId', 'model', 'promptPostProcessing', 'reasoningEffort',
     'temperature', 'topP', 'maxTokens',
     'extractEnabled', 'extractTags', 'excludeEnabled', 'excludeTags',
     'purgeEnabled', 'purgeRules',
@@ -261,6 +262,9 @@ function getSettings() {
     if (!s.smartCondition) {
         s.smartCondition = '<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)';
     }
+    if (s.maxRetries === undefined) {
+        s.maxRetries = 0;
+    }
     return s;
 }
 
@@ -304,6 +308,10 @@ function applyImportedConfig(settings, raw) {
         autoMode: (v) => Boolean(v),
         autoTriggerMode: (v) => (v === 'always' ? 'always' : 'smart'),
         smartCondition: (v) => String(v ?? '').trim() || '<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)',
+        maxRetries: (v) => {
+            const n = Number(v);
+            return Number.isInteger(n) && n >= 0 ? Math.min(n, 10) : 0;
+        },
         extractEnabled: (v) => Boolean(v),
         excludeEnabled: (v) => Boolean(v),
         purgeEnabled: (v) => Boolean(v),
@@ -869,13 +877,17 @@ async function declicheMessageInner(messageId) {
     }
     if (message.is_user || message.is_system) return false;
 
-    const originalText = message.mes ?? '';
-    if (!originalText.trim()) return false;
+    const initialText = message.mes ?? '';
+    if (!initialText.trim()) return false;
 
     if (!settings.profileId) {
         toastr.error('未选择连接配置，请在扩展设置中选择一个 Connection Profile。', LOG);
         return false;
     }
+
+    const maxRetries = Number.isInteger(Number(settings.maxRetries)) && Number(settings.maxRetries) > 0
+        ? Math.min(Number(settings.maxRetries), 10)
+        : 0;
 
     // 计算前文 AI 历史回复所需的最大轮数（取 {{prev_mes}} 与各条高频词规则所设轮数的最大值，0 为关闭）
     const prevMesRounds = Number.isInteger(Number(settings.prevMesRounds)) && Number(settings.prevMesRounds) > 0
@@ -901,94 +913,169 @@ async function declicheMessageInner(messageId) {
     const prevMesTexts = prevMesRounds > 0 ? allPrevTexts.slice(-prevMesRounds) : [];
     const prevMesText = prevMesTexts.join('\n\n');
 
-    // 依据提取/排除设置与前文历史（各规则依自身 rounds 截取），得到喂给模型的正文（替换仍作用于完整原文）
-    const textForModel = buildTextForModel(originalText, settings, allPrevTexts);
-    if (!textForModel.trim()) {
-        toastr.info('按当前提取/排除设置，没有可处理的正文。', LOG);
-        return false;
-    }
+    let totalApplied = 0;
+    let totalFailed = 0;
+    let retriesRun = 0;
+    let qualityPassed = false;
 
-    // 组装消息链，替换 {{mes}} 与 {{prev_mes}} 占位符
-    const messages = settings.prompts
-        .filter((p) => p && typeof p.content === 'string')
-        .map((p) => ({
-            role: p.role || 'user',
-            content: p.content
-                .replace(/\{\{mes\}\}/g, textForModel)
-                .replace(/\{\{prev_mes\}\}/g, prevMesText),
-        }));
+    const totalAllowedPasses = 1 + maxRetries;
 
-    if (messages.length === 0) {
-        toastr.error('提示词为空，请在设计器中至少添加一条消息。', LOG);
-        return false;
-    }
+    for (let pass = 0; pass < totalAllowedPasses; pass++) {
+        const isRetry = pass > 0;
+        const currentText = message.mes ?? '';
+        if (!currentText.trim()) break;
 
-    const overridePayload = {};
-    if (Number.isFinite(settings.temperature)) overridePayload.temperature = settings.temperature;
-    if (Number.isFinite(settings.topP)) overridePayload.top_p = settings.topP;
-    if (settings.model && settings.model.trim()) overridePayload.model = settings.model.trim();
-    if (settings.promptPostProcessing && settings.promptPostProcessing !== 'default') {
-        overridePayload.custom_prompt_post_processing = settings.promptPostProcessing === 'none' ? '' : settings.promptPostProcessing;
-    }
-    if (settings.reasoningEffort && settings.reasoningEffort !== 'default') {
-        overridePayload.reasoning_effort = settings.reasoningEffort;
-    }
+        const roundLabel = isRetry
+            ? `第 ${pass}/${maxRetries} 轮重试`
+            : `初始轮`;
 
-    let response;
-    let reasoning = '';
-    try {
-        const result = await ConnectionManagerRequestService.sendRequest(
-            settings.profileId,
-            messages,
-            settings.maxTokens,
-            { stream: false, extractData: true },
-            overridePayload,
-        );
-        response = typeof result === 'string' ? result : result?.content;
-        reasoning = (result && typeof result === 'object') ? (result.reasoning || '') : '';
-    } catch (error) {
-        console.error(`${LOG} 调用失败:`, error);
-        toastr.error(`去八股调用失败: ${error.message}`, LOG);
-        return false;
-    }
+        console.log(`${LOG} 消息 #${messageId} 开始去八股 (${roundLabel})...`);
 
-    if (!response) {
-        toastr.warning('去八股调用未返回内容。', LOG);
-        return false;
-    }
+        // 依据提取/排除设置与前文历史（各规则依自身 rounds 截取），得到喂给模型的正文（替换仍作用于完整原文）
+        const textForModel = buildTextForModel(currentText, settings, allPrevTexts);
+        if (!textForModel.trim()) {
+            if (!isRetry) {
+                toastr.info('按当前提取/排除设置，没有可处理的正文。', LOG);
+            }
+            break;
+        }
 
-    const blocks = parseEditBlocks(response);
-    const think = extractThink(response);
-    console.groupCollapsed(`${LOG} 消息 #${messageId} 去八股结果`);
-    // 思维链：优先用正文 <think> 内容（不依赖后端是否回传 reasoning_content），
-    // 同时若后端确有 reasoning 字段也一并打印。
-    if (think) console.log('%c思维链 <think>:', 'color:#888', `\n${think}`);
-    if (reasoning) console.log('%c思维链 (reasoning):', 'color:#888', `\n${reasoning}`);
-    console.log('原始回复:', response);
-    console.log('解析出的编辑块:', blocks);
+        // 组装消息链，替换 {{mes}} 与 {{prev_mes}} 占位符
+        const messages = settings.prompts
+            .filter((p) => p && typeof p.content === 'string')
+            .map((p) => ({
+                role: p.role || 'user',
+                content: p.content
+                    .replace(/\{\{mes\}\}/g, textForModel)
+                    .replace(/\{\{prev_mes\}\}/g, prevMesText),
+            }));
 
-    if (blocks.length === 0) {
+        if (messages.length === 0) {
+            toastr.error('提示词为空，请在设计器中至少添加一条消息。', LOG);
+            return false;
+        }
+
+        const overridePayload = {};
+        if (Number.isFinite(settings.temperature)) overridePayload.temperature = settings.temperature;
+        if (Number.isFinite(settings.topP)) overridePayload.top_p = settings.topP;
+        if (settings.model && settings.model.trim()) overridePayload.model = settings.model.trim();
+        if (settings.promptPostProcessing && settings.promptPostProcessing !== 'default') {
+            overridePayload.custom_prompt_post_processing = settings.promptPostProcessing === 'none' ? '' : settings.promptPostProcessing;
+        }
+        if (settings.reasoningEffort && settings.reasoningEffort !== 'default') {
+            overridePayload.reasoning_effort = settings.reasoningEffort;
+        }
+
+        let response;
+        let reasoning = '';
+        try {
+            const result = await ConnectionManagerRequestService.sendRequest(
+                settings.profileId,
+                messages,
+                settings.maxTokens,
+                { stream: false, extractData: true },
+                overridePayload,
+            );
+            response = typeof result === 'string' ? result : result?.content;
+            reasoning = (result && typeof result === 'object') ? (result.reasoning || '') : '';
+        } catch (error) {
+            console.error(`${LOG} 消息 #${messageId} (${roundLabel}) 调用失败:`, error);
+            if (!isRetry) {
+                toastr.error(`去八股调用失败: ${error.message}`, LOG);
+                return false;
+            } else {
+                toastr.warning(`循环优化第 ${pass} 轮调用失败: ${error.message}，已保留前序优化结果。`, LOG);
+                break;
+            }
+        }
+
+        if (!response) {
+            if (!isRetry) toastr.warning('去八股调用未返回内容。', LOG);
+            break;
+        }
+
+        const blocks = parseEditBlocks(response);
+        const think = extractThink(response);
+        console.groupCollapsed(`${LOG} 消息 #${messageId} 去八股结果 (${roundLabel})`);
+        // 思维链：优先用正文 <think> 内容（不依赖后端是否回传 reasoning_content），
+        // 同时若后端确有 reasoning 字段也一并打印。
+        if (think) console.log('%c思维链 <think>:', 'color:#888', `\n${think}`);
+        if (reasoning) console.log('%c思维链 (reasoning):', 'color:#888', `\n${reasoning}`);
+        console.log('原始回复:', response);
+        console.log('解析出的编辑块:', blocks);
+
+        if (blocks.length === 0) {
+            console.groupEnd();
+            if (!isRetry) {
+                toastr.info('未发现明显八股，无需修改。', LOG);
+                return false;
+            } else {
+                console.log(`${LOG} 消息 #${messageId} 本轮模型未输出修改指令，终止循环优化。`);
+                qualityPassed = true;
+                break;
+            }
+        }
+
+        const { result, applied, failed, details } = applyEditBlocks(currentText, blocks, settings);
+        console.log('应用详情:', details);
+        console.log(`应用 ${applied} 处，失败 ${failed} 处`);
         console.groupEnd();
-        toastr.info('未发现明显八股，无需修改。', LOG);
-        return false;
+
+        if (applied === 0) {
+            if (!isRetry) {
+                toastr.warning(`解析到 ${blocks.length} 处修改，但都无法精确匹配原文，已跳过。`, LOG);
+                return false;
+            } else {
+                console.log(`${LOG} 消息 #${messageId} 本轮修改无法匹配原文，终止循环优化。`);
+                break;
+            }
+        }
+
+        if (result === currentText) {
+            console.log(`${LOG} 消息 #${messageId} 正文无实质变化，终止循环优化。`);
+            break;
+        }
+
+        totalApplied += applied;
+        totalFailed += failed;
+        if (isRetry) retriesRun = pass;
+
+        message.mes = result;
+        updateMessageBlock(messageId, message);
+        await saveChatConditional();
+
+        // 检查是否开启了循环优化
+        if (maxRetries > 0 && pass < totalAllowedPasses - 1) {
+            const smartCheck = checkSmartTrigger(messageId, settings, chat);
+            if (smartCheck.syntaxError) {
+                console.warn(`${LOG} 智能条件语法异常，终止后续重试循环。`);
+                break;
+            }
+            if (!smartCheck.shouldTrigger) {
+                console.log(`${LOG} 消息 #${messageId} 经优化后质量达标: ${smartCheck.reason}，退出循环优化。`);
+                qualityPassed = true;
+                break;
+            } else {
+                console.log(`${LOG} 消息 #${messageId} 优化后仍符合条件: ${smartCheck.reason}，继续第 ${pass + 1} 轮重试...`);
+            }
+        } else if (maxRetries > 0 && pass === totalAllowedPasses - 1) {
+            const smartCheck = checkSmartTrigger(messageId, settings, chat);
+            qualityPassed = !smartCheck.shouldTrigger;
+        }
     }
 
-    const { result, applied, failed, details } = applyEditBlocks(originalText, blocks, settings);
-    console.log('应用详情:', details);
-    console.log(`应用 ${applied} 处，失败 ${failed} 处`);
-    console.groupEnd();
+    if (totalApplied === 0) return false;
 
-    if (applied === 0) {
-        toastr.warning(`解析到 ${blocks.length} 处修改，但都无法精确匹配原文，已跳过。`, LOG);
-        return false;
+    const failMsg = totalFailed > 0 ? `（${totalFailed} 处未匹配已跳过）` : '';
+    if (retriesRun > 0) {
+        if (qualityPassed) {
+            toastr.success(`循环优化完成 (重试 ${retriesRun} 轮)：共去除 ${totalApplied} 处八股${failMsg}，质量已达标。`, LOG);
+        } else {
+            toastr.info(`循环优化达上限 (已重试 ${retriesRun} 轮)：共去除 ${totalApplied} 处八股${failMsg}，仍有部分残留。`, LOG);
+        }
+    } else {
+        toastr.success(`已去除 ${totalApplied} 处八股${failMsg}`, LOG);
     }
-
-    message.mes = result;
-    updateMessageBlock(messageId, message);
-    await saveChatConditional();
-
-    const failMsg = failed > 0 ? `（${failed} 处未匹配已跳过）` : '';
-    toastr.success(`已去除 ${applied} 处八股${failMsg}`, LOG);
     return true;
 }
 
@@ -1342,7 +1429,7 @@ function checkSmartTrigger(messageId, settings, chat) {
         };
     } catch (e) {
         console.warn(`${LOG} 智能条件判定异常，安全降级触发:`, e);
-        return { shouldTrigger: true, tagCounts, reason: `语法解析异常 [${e.message}]，降级触发` };
+        return { shouldTrigger: true, syntaxError: true, tagCounts, reason: `语法解析异常 [${e.message}]，降级触发` };
     }
 }
 
@@ -1437,6 +1524,21 @@ function populateProfiles() {
 }
 
 // ===========================================================================
+// 设置 UI — 卡片折叠与徽章
+// ===========================================================================
+
+function updateCardBadges() {
+    const settings = getSettings();
+    const regexCount = Array.isArray(settings.regexRules) ? settings.regexRules.length : 0;
+    const repeatCount = Array.isArray(settings.repeatRules) ? settings.repeatRules.length : 0;
+    const promptCount = Array.isArray(settings.prompts) ? settings.prompts.length : 0;
+
+    $('.dc-regex-count-badge').text(`${regexCount} 条规则`);
+    $('.dc-repeat-count-badge').text(`${repeatCount} 条规则`);
+    $('.dc-prompt-count-badge').text(`${promptCount} 条消息`);
+}
+
+// ===========================================================================
 // 设置 UI — 提示词设计器
 // ===========================================================================
 
@@ -1458,6 +1560,9 @@ function renderPromptDesigner() {
         $item.find('.dc-prompt-name').text(`消息 ${index + 1} · ${ROLE_NAMES[prompt.role] || '用户'}`);
         $item.find('.dc-prompt-content').val(prompt.content || '');
 
+        const previewText = (prompt.content || '').trim().replace(/\s+/g, ' ');
+        $item.find('.dc-prompt-preview').text(previewText ? `: ${previewText}` : ' (空)');
+
         $list.append($item);
 
         // 必须在 append 到 DOM 之后再切换可见性：jQuery 的 .toggle/.show
@@ -1471,11 +1576,30 @@ function renderPromptDesigner() {
     // 至少一条含 {{mes}} 的校验提示
     const anyMes = settings.prompts.some((p) => /\{\{mes\}\}/.test(p.content || ''));
     $('#decliche_prompt_list').toggleClass('dc-missing-mes', !anyMes);
+    updateCardBadges();
 }
 
 function bindPromptDesignerEvents() {
     const settings = getSettings();
     const $list = $('#decliche_prompt_list');
+
+    // 折叠/展开单条消息
+    $list.on('click', '.dc-collapse-prompt', function (e) {
+        e.stopPropagation();
+        $(this).closest('.dc-prompt-item').toggleClass('dc-item-collapsed');
+    });
+
+    $list.on('click', '.dc-prompt-head', function (e) {
+        if ($(e.target).closest('input, select, textarea, .dc-mini-btn, .dc-mes-flag, .dc-prev-mes-flag').length) return;
+        $(this).closest('.dc-prompt-item').toggleClass('dc-item-collapsed');
+    });
+
+    // 全部折叠 / 展开消息
+    $('#decliche_toggle_all_prompts').on('click', function () {
+        const $items = $('#decliche_prompt_list .dc-prompt-item');
+        const allCollapsed = $items.toArray().every((el) => $(el).hasClass('dc-item-collapsed'));
+        $items.toggleClass('dc-item-collapsed', !allCollapsed);
+    });
 
     // 角色变更
     $list.on('change', '.dc-role-select', function () {
@@ -1496,6 +1620,8 @@ function bindPromptDesignerEvents() {
         $item.find('.dc-prev-mes-flag').toggleClass('dc-hidden', !hasPrevMes);
         const anyMes = settings.prompts.some((p) => /\{\{mes\}\}/.test(p.content || ''));
         $list.toggleClass('dc-missing-mes', !anyMes);
+        const previewText = (settings.prompts[index].content || '').trim().replace(/\s+/g, ' ');
+        $item.find('.dc-prompt-preview').text(previewText ? `: ${previewText}` : ' (空)');
         saveSettingsDebounced();
     });
 
@@ -1636,30 +1762,69 @@ function renderRegexRules() {
         const node = tpl.content.firstElementChild.cloneNode(true);
         const $item = $(node);
         $item.attr('data-index', index);
+        $item.find('.dc-regex-name').text(`规则 #${index + 1}`);
         $item.find('.dc-regex-find').val(rule.find ?? '');
         $item.find('.dc-regex-replace').val(rule.replace ?? '');
+
+        const findShort = (rule.find ?? '').trim().replace(/\s+/g, ' ');
+        const replaceShort = (rule.replace ?? '').trim().replace(/\s+/g, ' ');
+        const preview = findShort ? `${findShort} → ${replaceShort}` : '(空规则)';
+        $item.find('.dc-regex-preview').text(`: ${preview}`);
+
         $list.append($item);
     });
+    updateCardBadges();
 }
 
 function bindRegexEvents() {
     const settings = getSettings();
     const $list = $('#decliche_regex_list');
 
+    // 折叠/展开单条规则
+    $list.on('click', '.dc-collapse-regex', function (e) {
+        e.stopPropagation();
+        $(this).closest('.dc-regex-item').toggleClass('dc-item-collapsed');
+    });
+
+    $list.on('click', '.dc-regex-head', function (e) {
+        if ($(e.target).closest('input, select, textarea, .dc-mini-btn').length) return;
+        $(this).closest('.dc-regex-item').toggleClass('dc-item-collapsed');
+    });
+
+    // 全部折叠 / 展开
+    $('#decliche_toggle_all_regex').on('click', function () {
+        const $items = $('#decliche_regex_list .dc-regex-item');
+        const allCollapsed = $items.toArray().every((el) => $(el).hasClass('dc-item-collapsed'));
+        $items.toggleClass('dc-item-collapsed', !allCollapsed);
+    });
+
+    function updateItemPreview($item, index) {
+        const rule = settings.regexRules[index];
+        if (!rule) return;
+        const findShort = (rule.find ?? '').trim().replace(/\s+/g, ' ');
+        const replaceShort = (rule.replace ?? '').trim().replace(/\s+/g, ' ');
+        const preview = findShort ? `${findShort} → ${replaceShort}` : '(空规则)';
+        $item.find('.dc-regex-preview').text(`: ${preview}`);
+    }
+
     // 查找正则输入
     $list.on('input', '.dc-regex-find', function () {
-        const index = Number($(this).closest('.dc-regex-item').attr('data-index'));
+        const $item = $(this).closest('.dc-regex-item');
+        const index = Number($item.attr('data-index'));
         if (settings.regexRules[index]) {
             settings.regexRules[index].find = String($(this).val());
+            updateItemPreview($item, index);
             saveSettingsDebounced();
         }
     });
 
     // 替换为输入
     $list.on('input', '.dc-regex-replace', function () {
-        const index = Number($(this).closest('.dc-regex-item').attr('data-index'));
+        const $item = $(this).closest('.dc-regex-item');
+        const index = Number($item.attr('data-index'));
         if (settings.regexRules[index]) {
             settings.regexRules[index].replace = String($(this).val());
+            updateItemPreview($item, index);
             saveSettingsDebounced();
         }
     });
@@ -1707,52 +1872,97 @@ function renderRepeatRules() {
         const node = tpl.content.firstElementChild.cloneNode(true);
         const $item = $(node);
         $item.attr('data-index', index);
+        $item.find('.dc-repeat-name').text(`规则 #${index + 1}`);
         $item.find('.dc-repeat-find').val(rule.find ?? '');
         $item.find('.dc-repeat-min-count').val(rule.minCount ?? 2);
         $item.find('.dc-repeat-rounds').val(rule.rounds ?? 0);
         $item.find('.dc-repeat-mode').val(rule.mode ?? 'individual');
+
+        const findShort = (rule.find ?? '').trim().replace(/\s+/g, ' ');
+        const modeText = rule.mode === 'merged' ? '合并' : '独立';
+        const roundsText = rule.rounds ? `${rule.rounds}轮` : '本回合';
+        const preview = findShort ? `${findShort} (>=${rule.minCount ?? 2}次, ${roundsText}, ${modeText})` : '(空规则)';
+        $item.find('.dc-repeat-preview').text(`: ${preview}`);
+
         $list.append($item);
     });
+    updateCardBadges();
 }
 
 function bindRepeatEvents() {
     const settings = getSettings();
     const $list = $('#decliche_repeat_list');
 
+    // 折叠/展开单条规则
+    $list.on('click', '.dc-collapse-repeat', function (e) {
+        e.stopPropagation();
+        $(this).closest('.dc-repeat-item').toggleClass('dc-item-collapsed');
+    });
+
+    $list.on('click', '.dc-repeat-head', function (e) {
+        if ($(e.target).closest('input, select, textarea, .dc-mini-btn').length) return;
+        $(this).closest('.dc-repeat-item').toggleClass('dc-item-collapsed');
+    });
+
+    // 全部折叠 / 展开
+    $('#decliche_toggle_all_repeat').on('click', function () {
+        const $items = $('#decliche_repeat_list .dc-repeat-item');
+        const allCollapsed = $items.toArray().every((el) => $(el).hasClass('dc-item-collapsed'));
+        $items.toggleClass('dc-item-collapsed', !allCollapsed);
+    });
+
+    function updateItemPreview($item, index) {
+        const rule = settings.repeatRules[index];
+        if (!rule) return;
+        const findShort = (rule.find ?? '').trim().replace(/\s+/g, ' ');
+        const modeText = rule.mode === 'merged' ? '合并' : '独立';
+        const roundsText = rule.rounds ? `${rule.rounds}轮` : '本回合';
+        const preview = findShort ? `${findShort} (>=${rule.minCount ?? 2}次, ${roundsText}, ${modeText})` : '(空规则)';
+        $item.find('.dc-repeat-preview').text(`: ${preview}`);
+    }
+
     // 查找正则/多词输入
     $list.on('input', '.dc-repeat-find', function () {
-        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
         if (settings.repeatRules[index]) {
             settings.repeatRules[index].find = String($(this).val());
+            updateItemPreview($item, index);
             saveSettingsDebounced();
         }
     });
 
     // 频次阈值输入
     $list.on('input', '.dc-repeat-min-count', function () {
-        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
         if (settings.repeatRules[index]) {
             const val = parseInt($(this).val(), 10);
             settings.repeatRules[index].minCount = Number.isInteger(val) && val > 0 ? val : 2;
+            updateItemPreview($item, index);
             saveSettingsDebounced();
         }
     });
 
     // 前文轮数输入（0 为仅本回合，1~20 为回溯轮数）
     $list.on('input', '.dc-repeat-rounds', function () {
-        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
         if (settings.repeatRules[index]) {
             const val = parseInt($(this).val(), 10);
             settings.repeatRules[index].rounds = Number.isInteger(val) && val >= 0 ? val : 0;
+            updateItemPreview($item, index);
             saveSettingsDebounced();
         }
     });
 
     // 计数方式选择
     $list.on('change', '.dc-repeat-mode', function () {
-        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
         if (settings.repeatRules[index]) {
             settings.repeatRules[index].mode = $(this).val() === 'merged' ? 'merged' : 'individual';
+            updateItemPreview($item, index);
             saveSettingsDebounced();
         }
     });
@@ -1812,6 +2022,7 @@ function loadSettingsUI() {
     $('#decliche_smart_config').toggleClass('dc-hidden', settings.autoTriggerMode === 'always');
     $('#decliche_smart_condition').val(settings.smartCondition || '<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)');
     updateSmartConditionPreview();
+    $('#decliche_max_retries').val(settings.maxRetries ?? 0);
     $('#decliche_model').val(settings.model || '');
     $('#decliche_prompt_post_processing').val(settings.promptPostProcessing || 'default');
     $('#decliche_reasoning_effort').val(settings.reasoningEffort || 'default');
@@ -1855,6 +2066,14 @@ function bindSettingsEvents() {
 
     bindTabs();
 
+    // 卡片头部折叠/展开
+    $('#decliche_settings').on('click', '.dc-card-head', function (e) {
+        if ($(e.target).closest('input, select, textarea, button, .dc-switch, .dc-help, a, .dc-btn').length) {
+            return;
+        }
+        $(this).closest('.dc-collapsible-card').toggleClass('dc-card-collapsed');
+    });
+
     $('#decliche_enabled').on('change', function () {
         settings.enabled = $(this).prop('checked');
         saveSettingsDebounced();
@@ -1887,6 +2106,12 @@ function bindSettingsEvents() {
     $('#decliche_smart_condition').on('input', function () {
         settings.smartCondition = String($(this).val());
         updateSmartConditionPreview();
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_max_retries').on('input', function () {
+        const val = parseInt($(this).val(), 10);
+        settings.maxRetries = Number.isInteger(val) && val >= 0 ? Math.min(val, 10) : 0;
         saveSettingsDebounced();
     });
 

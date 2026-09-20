@@ -122,6 +122,76 @@
     color: var(--fullred, #c0392b);
 }
 
+/* ---------- 可折叠卡片 ---------- */
+#decliche_settings .dc-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    user-select: none;
+    gap: 8px;
+}
+
+#decliche_settings .dc-card-head-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+}
+
+#decliche_settings .dc-card-badge {
+    font-size: 0.72em;
+    font-weight: normal;
+    padding: 2px 7px;
+    border-radius: 10px;
+    background: rgba(127, 127, 127, 0.2);
+    color: var(--SmartThemeBodyColor, #ddd);
+    opacity: 0.8;
+}
+
+#decliche_settings .dc-card-collapse-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    opacity: 0.6;
+    transition: all 0.15s ease;
+    flex: 0 0 auto;
+    cursor: pointer;
+}
+
+#decliche_settings .dc-card-head:hover .dc-card-collapse-btn {
+    opacity: 1;
+    background: rgba(127, 127, 127, 0.2);
+    color: var(--dc-accent);
+}
+
+#decliche_settings .dc-card-chevron {
+    transition: transform 0.2s ease;
+    font-size: 0.85em;
+}
+
+#decliche_settings .dc-collapsible-card.dc-card-collapsed > .dc-card-body {
+    display: none !important;
+}
+
+#decliche_settings .dc-collapsible-card.dc-card-collapsed > .dc-card-head .dc-card-chevron {
+    transform: rotate(-90deg);
+}
+
+#decliche_settings .dc-collapsible-card.dc-card-collapsed {
+    gap: 0;
+}
+
+#decliche_settings .dc-card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
 #decliche_settings .dc-card-title {
     display: flex;
     align-items: center;
@@ -304,19 +374,41 @@
 
 #decliche_settings .dc-regex-item {
     display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 10px;
+    flex-direction: column;
     border: 1px solid var(--dc-border);
     border-radius: var(--dc-radius);
     background: rgba(0, 0, 0, 0.15);
+    overflow: hidden;
+    transition: border-color 0.15s ease;
 }
 
-#decliche_settings .dc-regex-fields {
+#decliche_settings .dc-regex-item:focus-within {
+    border-color: var(--dc-accent);
+}
+
+#decliche_settings .dc-regex-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    background: var(--dc-bg-soft);
+    border-bottom: 1px solid var(--dc-border);
+    cursor: pointer;
+    user-select: none;
+}
+
+#decliche_settings .dc-regex-name {
+    font-size: 0.78em;
+    font-weight: 600;
+    opacity: 0.85;
+    flex: 0 0 auto;
+}
+
+#decliche_settings .dc-regex-body {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    flex: 1 1 auto;
+    padding: 10px;
 }
 
 #decliche_settings .dc-regex-find {
@@ -329,18 +421,6 @@
 #decliche_settings .dc-regex-replace {
     font-family: monospace;
     font-size: 0.85em;
-}
-
-#decliche_settings .dc-del-regex {
-    height: 32px;
-    width: 32px;
-    margin-top: 22px;
-    flex: 0 0 auto;
-}
-
-#decliche_settings .dc-del-regex:hover {
-    background: var(--fullred, #c0392b);
-    color: #fff;
 }
 
 /* ---------- 高频词检测 ---------- */
@@ -358,19 +438,41 @@
 
 #decliche_settings .dc-repeat-item {
     display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 10px;
+    flex-direction: column;
     border: 1px solid var(--dc-border);
     border-radius: var(--dc-radius);
     background: rgba(0, 0, 0, 0.15);
+    overflow: hidden;
+    transition: border-color 0.15s ease;
 }
 
-#decliche_settings .dc-repeat-fields {
+#decliche_settings .dc-repeat-item:focus-within {
+    border-color: var(--dc-accent);
+}
+
+#decliche_settings .dc-repeat-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    background: var(--dc-bg-soft);
+    border-bottom: 1px solid var(--dc-border);
+    cursor: pointer;
+    user-select: none;
+}
+
+#decliche_settings .dc-repeat-name {
+    font-size: 0.78em;
+    font-weight: 600;
+    opacity: 0.85;
+    flex: 0 0 auto;
+}
+
+#decliche_settings .dc-repeat-body {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    flex: 1 1 auto;
+    padding: 10px;
 }
 
 #decliche_settings .dc-repeat-find {
@@ -389,18 +491,6 @@
 
 #decliche_settings .dc-field-sm {
     flex: 0 0 95px;
-}
-
-#decliche_settings .dc-del-repeat {
-    height: 32px;
-    width: 32px;
-    margin-top: 22px;
-    flex: 0 0 auto;
-}
-
-#decliche_settings .dc-del-repeat:hover {
-    background: var(--fullred, #c0392b);
-    color: #fff;
 }
 
 /* ---------- 自定义开关 ---------- */
@@ -483,6 +573,8 @@
     padding: 6px 8px;
     background: var(--dc-bg-soft);
     border-bottom: 1px solid var(--dc-border);
+    cursor: pointer;
+    user-select: none;
 }
 
 #decliche_settings .dc-role-select {
@@ -496,7 +588,8 @@
 
 #decliche_settings .dc-prompt-name {
     font-size: 0.78em;
-    opacity: 0.55;
+    opacity: 0.75;
+    flex: 0 0 auto;
 }
 
 #decliche_settings .dc-spacer {
@@ -546,7 +639,9 @@
     opacity: 1;
 }
 
-#decliche_settings .dc-del-prompt:hover {
+#decliche_settings .dc-del-prompt:hover,
+#decliche_settings .dc-del-regex:hover,
+#decliche_settings .dc-del-repeat:hover {
     background: var(--fullred, #c0392b);
     color: #fff;
 }
@@ -565,6 +660,47 @@
 
 #decliche_settings .dc-prompt-toolbar {
     margin-top: 2px;
+}
+
+/* ---------- 折叠条目统一样式 ---------- */
+#decliche_settings .dc-item-chevron {
+    transition: transform 0.15s ease;
+    font-size: 0.82em;
+}
+
+#decliche_settings .dc-item-collapsed .dc-item-chevron {
+    transform: rotate(-90deg);
+}
+
+#decliche_settings .dc-item-collapsed .dc-regex-body,
+#decliche_settings .dc-item-collapsed .dc-repeat-body,
+#decliche_settings .dc-item-collapsed .dc-prompt-content {
+    display: none !important;
+}
+
+#decliche_settings .dc-item-collapsed .dc-regex-head,
+#decliche_settings .dc-item-collapsed .dc-repeat-head,
+#decliche_settings .dc-item-collapsed .dc-prompt-head {
+    border-bottom: none;
+}
+
+#decliche_settings .dc-regex-preview,
+#decliche_settings .dc-repeat-preview,
+#decliche_settings .dc-prompt-preview {
+    font-size: 0.76em;
+    opacity: 0.55;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 240px;
+    font-family: var(--monoFontFamily, monospace);
+    display: none;
+}
+
+#decliche_settings .dc-item-collapsed .dc-regex-preview,
+#decliche_settings .dc-item-collapsed .dc-repeat-preview,
+#decliche_settings .dc-item-collapsed .dc-prompt-preview {
+    display: inline-block;
 }
 
 /* 缺少 {{mes}} 时的整体警示 */

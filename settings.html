@@ -59,23 +59,37 @@
                             <input type="text" id="decliche_smart_condition" class="text_pole" placeholder="例如：<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)">
                             <div id="decliche_smart_preview" class="dc-hint dc-hidden"></div>
                         </div>
+                        <div id="decliche_loop_config" class="dc-field">
+                            <label>循环优化最大重试次数 <small>(0 为关闭，1~10 为最大重试轮数)</small></label>
+                            <input type="number" id="decliche_max_retries" class="text_pole" min="0" max="10" step="1" value="0" placeholder="0 为关闭">
+                            <small class="dc-hint">优化后若正文仍符合触发条件，将自动再次去八股，直到质量过关或超出上限次数终止。</small>
+                        </div>
                     </div>
                 </div>
 
-                <div class="dc-card">
-                    <div class="dc-card-title"><i class="fa-solid fa-sliders"></i> 采样参数</div>
-                    <div class="dc-grid3">
-                        <div class="dc-field">
-                            <label>温度</label>
-                            <input type="number" id="decliche_temperature" class="text_pole" min="0" max="2" step="0.05">
+                <div class="dc-card dc-collapsible-card">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-sliders"></i> 采样参数</div>
                         </div>
-                        <div class="dc-field">
-                            <label>Top P</label>
-                            <input type="number" id="decliche_top_p" class="text_pole" min="0" max="1" step="0.05">
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
                         </div>
-                        <div class="dc-field">
-                            <label>最大 Tokens</label>
-                            <input type="number" id="decliche_max_tokens" class="text_pole" min="256" max="65536" step="256">
+                    </div>
+                    <div class="dc-card-body">
+                        <div class="dc-grid3">
+                            <div class="dc-field">
+                                <label>温度</label>
+                                <input type="number" id="decliche_temperature" class="text_pole" min="0" max="2" step="0.05">
+                            </div>
+                            <div class="dc-field">
+                                <label>Top P</label>
+                                <input type="number" id="decliche_top_p" class="text_pole" min="0" max="1" step="0.05">
+                            </div>
+                            <div class="dc-field">
+                                <label>最大 Tokens</label>
+                                <input type="number" id="decliche_max_tokens" class="text_pole" min="256" max="65536" step="256">
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -83,229 +97,289 @@
 
             <!-- ============ TAB: 连接 / 模型 ============ -->
             <div class="dc-tab-panel" data-panel="connection">
-                <div class="dc-card">
-                    <div class="dc-card-title"><i class="fa-solid fa-plug"></i> 连接配置</div>
-                    <div class="dc-field">
-                        <label>连接配置 (Connection Profile)</label>
-                        <div class="dc-row">
-                            <select id="decliche_profile" class="text_pole dc-grow"></select>
-                            <div id="decliche_refresh_profiles" class="dc-icon-btn" title="刷新连接配置列表">
-                                <i class="fa-solid fa-rotate"></i>
-                            </div>
+                <div class="dc-card dc-collapsible-card">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-plug"></i> 连接配置</div>
                         </div>
-                        <small class="dc-hint">在"连接管理器"中预设好的配置，可与正文生成使用不同的 API / 模型。</small>
-                    </div>
-                    <div class="dc-field">
-                        <label>模型 (Model)</label>
-                        <div class="dc-row">
-                            <input id="decliche_model" class="text_pole dc-grow" list="decliche_model_list"
-                                placeholder="留空 = 使用该连接配置自带的模型" autocomplete="off">
-                            <datalist id="decliche_model_list"></datalist>
-                            <div id="decliche_fetch_models" class="dc-icon-btn" title="拉取该连接配置可用的模型列表">
-                                <i class="fa-solid fa-cloud-arrow-down"></i>
-                            </div>
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
                         </div>
-                        <small class="dc-hint">可手动输入模型名，或点击右侧按钮拉取列表后选择。留空则用配置默认模型。</small>
                     </div>
-                    <div class="dc-field">
-                        <label>提示词后处理 (Prompt Post-Processing)</label>
-                        <select id="decliche_prompt_post_processing" class="text_pole">
-                            <option value="default">跟随连接配置 (默认)</option>
-                            <option value="none">无 (None)</option>
-                            <optgroup label="无工具 (No Tools)">
-                                <option value="merge">合并连续角色 (Merge)</option>
-                                <option value="semi">半严格：角色交替 (Semi-strict)</option>
-                                <option value="strict">严格：强制角色交替、用户最先 (Strict)</option>
-                                <option value="single">单用户消息 (Single user message)</option>
-                            </optgroup>
-                            <optgroup label="带工具 (With Tools)">
-                                <option value="merge_tools">合并连续角色 (Merge with tools)</option>
-                                <option value="semi_tools">半严格：角色交替 (Semi-strict with tools)</option>
-                                <option value="strict_tools">严格：强制角色交替、用户最先 (Strict with tools)</option>
-                            </optgroup>
-                        </select>
-                        <small class="dc-hint">控制发送给去八股模型的提示词后处理规则。默认跟随所选连接配置的设定。</small>
-                    </div>
-                    <div class="dc-field">
-                        <label>思考强度 (Reasoning Effort)</label>
-                        <select id="decliche_reasoning_effort" class="text_pole">
-                            <option value="default">跟随连接配置 (默认)</option>
-                            <option value="auto">自动 (Auto)</option>
-                            <option value="min">极低 (Minimum)</option>
-                            <option value="low">低 (Low)</option>
-                            <option value="medium">中 (Medium)</option>
-                            <option value="high">高 (High)</option>
-                            <option value="max">极高 (Maximum)</option>
-                        </select>
-                        <small class="dc-hint">控制思考模型（如 o系列、Gemini 2.5/3、Claude 3.7 等）的推理/思考预算。默认跟随连接配置。</small>
+                    <div class="dc-card-body">
+                        <div class="dc-field">
+                            <label>连接配置 (Connection Profile)</label>
+                            <div class="dc-row">
+                                <select id="decliche_profile" class="text_pole dc-grow"></select>
+                                <div id="decliche_refresh_profiles" class="dc-icon-btn" title="刷新连接配置列表">
+                                    <i class="fa-solid fa-rotate"></i>
+                                </div>
+                            </div>
+                            <small class="dc-hint">在"连接管理器"中预设好的配置，可与正文生成使用不同的 API / 模型。</small>
+                        </div>
+                        <div class="dc-field">
+                            <label>模型 (Model)</label>
+                            <div class="dc-row">
+                                <input id="decliche_model" class="text_pole dc-grow" list="decliche_model_list"
+                                    placeholder="留空 = 使用该连接配置自带的模型" autocomplete="off">
+                                <datalist id="decliche_model_list"></datalist>
+                                <div id="decliche_fetch_models" class="dc-icon-btn" title="拉取该连接配置可用的模型列表">
+                                    <i class="fa-solid fa-cloud-arrow-down"></i>
+                                </div>
+                            </div>
+                            <small class="dc-hint">可手动输入模型名，或点击右侧按钮拉取列表后选择。留空则用配置默认模型。</small>
+                        </div>
+                        <div class="dc-field">
+                            <label>提示词后处理 (Prompt Post-Processing)</label>
+                            <select id="decliche_prompt_post_processing" class="text_pole">
+                                <option value="default">跟随连接配置 (默认)</option>
+                                <option value="none">无 (None)</option>
+                                <optgroup label="无工具 (No Tools)">
+                                    <option value="merge">合并连续角色 (Merge)</option>
+                                    <option value="semi">半严格：角色交替 (Semi-strict)</option>
+                                    <option value="strict">严格：强制角色交替、用户最先 (Strict)</option>
+                                    <option value="single">单用户消息 (Single user message)</option>
+                                </optgroup>
+                                <optgroup label="带工具 (With Tools)">
+                                    <option value="merge_tools">合并连续角色 (Merge with tools)</option>
+                                    <option value="semi_tools">半严格：角色交替 (Semi-strict with tools)</option>
+                                    <option value="strict_tools">严格：强制角色交替、用户最先 (Strict with tools)</option>
+                                </optgroup>
+                            </select>
+                            <small class="dc-hint">控制发送给去八股模型的提示词后处理规则。默认跟随所选连接配置的设定。</small>
+                        </div>
+                        <div class="dc-field">
+                            <label>思考强度 (Reasoning Effort)</label>
+                            <select id="decliche_reasoning_effort" class="text_pole">
+                                <option value="default">跟随连接配置 (默认)</option>
+                                <option value="auto">自动 (Auto)</option>
+                                <option value="min">极低 (Minimum)</option>
+                                <option value="low">低 (Low)</option>
+                                <option value="medium">中 (Medium)</option>
+                                <option value="high">高 (High)</option>
+                                <option value="max">极高 (Maximum)</option>
+                            </select>
+                            <small class="dc-hint">控制思考模型（如 o系列、Gemini 2.5/3、Claude 3.7 等）的推理/思考预算。默认跟随连接配置。</small>
+                        </div>
                     </div>
                 </div>
             </div>
 
             <!-- ============ TAB: 提示词 ============ -->
             <div class="dc-tab-panel" data-panel="prompts">
-                <div class="dc-card">
-                    <div class="dc-card-title">
-                        <i class="fa-solid fa-filter"></i> 正文提取范围
+                <div class="dc-card dc-collapsible-card">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-filter"></i> 正文提取范围</div>
+                        </div>
                         <span class="dc-title-actions">
                             <span class="dc-help" title="控制 {{mes}} 实际取 AI 正文的哪一部分。两种模式可单开、都开或都不开。&#10;注意：替换仍作用于完整原文，仅影响交给模型审阅的范围。">
                                 <i class="fa-solid fa-circle-question"></i>
                             </span>
                         </span>
-                    </div>
-                    <label class="dc-switch">
-                        <input type="checkbox" id="decliche_extract_enabled">
-                        <span class="dc-switch-track"></span>
-                        <span class="dc-switch-label">
-                            <b>提取模式</b>
-                            <small>只把指定标签闭合内的文本作为 {{mes}}（如 &lt;content&gt;…&lt;/content&gt;）</small>
-                        </span>
-                    </label>
-                    <div class="dc-field">
-                        <label>提取标签</label>
-                        <input type="text" id="decliche_extract_tags" class="text_pole"
-                            placeholder="例如：content 或 content, story">
-                        <small class="dc-hint">填标签名，可多个（逗号/空格分隔）。只取这些标签内的正文交给模型。</small>
-                    </div>
-                    <label class="dc-switch">
-                        <input type="checkbox" id="decliche_exclude_enabled">
-                        <span class="dc-switch-track"></span>
-                        <span class="dc-switch-label">
-                            <b>排除模式</b>
-                            <small>去掉指定标签闭合内的文本，其余保留作为 {{mes}}</small>
-                        </span>
-                    </label>
-                    <div class="dc-field">
-                        <label>排除标签</label>
-                        <input type="text" id="decliche_exclude_tags" class="text_pole"
-                            placeholder="例如：think 或 think, status">
-                        <small class="dc-hint">填标签名，可多个。这些标签内的文本会被剔除，不交给模型。</small>
-                    </div>
-                    <label class="dc-switch">
-                        <input type="checkbox" id="decliche_purge_enabled">
-                        <span class="dc-switch-track"></span>
-                        <span class="dc-switch-label">
-                            <b>符号对净化</b>
-                            <small>删除起止符号之间的内容（含符号），如 &lt;!--注释--&gt;。在排除/提取之后执行</small>
-                        </span>
-                    </label>
-                    <div id="decliche_purge_fields" class="dc-purge-container">
-                        <div id="decliche_purge_list" class="dc-purge-list"></div>
-                        <div id="decliche_add_purge" class="dc-btn dc-btn-ghost dc-btn-sm">
-                            <i class="fa-solid fa-plus"></i> 添加符号对
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
                         </div>
                     </div>
-                    <small class="dc-hint">最小匹配，每个结束符号绑定它前面最近的起始符号。仅影响交给模型的文本，替换仍作用于完整原文。</small>
+                    <div class="dc-card-body">
+                        <label class="dc-switch">
+                            <input type="checkbox" id="decliche_extract_enabled">
+                            <span class="dc-switch-track"></span>
+                            <span class="dc-switch-label">
+                                <b>提取模式</b>
+                                <small>只把指定标签闭合内的文本作为 {{mes}}（如 &lt;content&gt;…&lt;/content&gt;）</small>
+                            </span>
+                        </label>
+                        <div class="dc-field">
+                            <label>提取标签</label>
+                            <input type="text" id="decliche_extract_tags" class="text_pole"
+                                placeholder="例如：content 或 content, story">
+                            <small class="dc-hint">填标签名，可多个（逗号/空格分隔）。只取这些标签内的正文交给模型。</small>
+                        </div>
+                        <label class="dc-switch">
+                            <input type="checkbox" id="decliche_exclude_enabled">
+                            <span class="dc-switch-track"></span>
+                            <span class="dc-switch-label">
+                                <b>排除模式</b>
+                                <small>去掉指定标签闭合内的文本，其余保留作为 {{mes}}</small>
+                            </span>
+                        </label>
+                        <div class="dc-field">
+                            <label>排除标签</label>
+                            <input type="text" id="decliche_exclude_tags" class="text_pole"
+                                placeholder="例如：think 或 think, status">
+                            <small class="dc-hint">填标签名，可多个。这些标签内的文本会被剔除，不交给模型。</small>
+                        </div>
+                        <label class="dc-switch">
+                            <input type="checkbox" id="decliche_purge_enabled">
+                            <span class="dc-switch-track"></span>
+                            <span class="dc-switch-label">
+                                <b>符号对净化</b>
+                                <small>删除起止符号之间的内容（含符号），如 &lt;!--注释--&gt;。在排除/提取之后执行</small>
+                            </span>
+                        </label>
+                        <div id="decliche_purge_fields" class="dc-purge-container">
+                            <div id="decliche_purge_list" class="dc-purge-list"></div>
+                            <div id="decliche_add_purge" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                <i class="fa-solid fa-plus"></i> 添加符号对
+                            </div>
+                        </div>
+                        <small class="dc-hint">最小匹配，每个结束符号绑定它前面最近的起始符号。仅影响交给模型的文本，替换仍作用于完整原文。</small>
+                    </div>
                 </div>
-                <div class="dc-card">
-                    <div class="dc-card-title">
-                        <i class="fa-solid fa-code"></i> 待优化文本正则处理
+                <div class="dc-card dc-collapsible-card">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-code"></i> 待优化文本正则处理</div>
+                            <span class="dc-card-badge dc-regex-count-badge"></span>
+                        </div>
                         <span class="dc-title-actions">
                             <span class="dc-help" title="在交给模型前，对待优化文本执行正则查找替换（如标记八股、预处理格式等）。&#10;支持 /pattern/flags 语法（如 /((?:...))/gu）与 $1, $2 等捕获组替换。&#10;注意：仅影响交给模型的审阅文本，实际替换仍作用于完整原文。">
                                 <i class="fa-solid fa-circle-question"></i>
                             </span>
                         </span>
-                    </div>
-                    <label class="dc-switch">
-                        <input type="checkbox" id="decliche_regex_enabled">
-                        <span class="dc-switch-track"></span>
-                        <span class="dc-switch-label">
-                            <b>启用正则处理</b>
-                            <small>在发送给模型审阅前，对待优化正文执行正则规则替换</small>
-                        </span>
-                    </label>
-                    <div id="decliche_regex_fields" class="dc-regex-container">
-                        <div id="decliche_regex_list" class="dc-regex-list"></div>
-                        <div id="decliche_add_regex" class="dc-btn dc-btn-ghost dc-btn-sm">
-                            <i class="fa-solid fa-plus"></i> 添加正则规则
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
                         </div>
                     </div>
-                    <small class="dc-hint">查找支持 <code>/pattern/flags</code>，替换支持 <code>$1</code>、<code>$2</code>。仅影响模型审阅文本。</small>
+                    <div class="dc-card-body">
+                        <label class="dc-switch">
+                            <input type="checkbox" id="decliche_regex_enabled">
+                            <span class="dc-switch-track"></span>
+                            <span class="dc-switch-label">
+                                <b>启用正则处理</b>
+                                <small>在发送给模型审阅前，对待优化正文执行正则规则替换</small>
+                            </span>
+                        </label>
+                        <div id="decliche_regex_fields" class="dc-regex-container">
+                            <div id="decliche_regex_list" class="dc-regex-list"></div>
+                            <div class="dc-row">
+                                <div id="decliche_add_regex" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                    <i class="fa-solid fa-plus"></i> 添加正则规则
+                                </div>
+                                <div id="decliche_toggle_all_regex" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                    <i class="fa-solid fa-angles-up-down"></i> 全部折叠 / 展开
+                                </div>
+                            </div>
+                        </div>
+                        <small class="dc-hint">查找支持 <code>/pattern/flags</code>，替换支持 <code>$1</code>、<code>$2</code>。仅影响模型审阅文本。</small>
+                    </div>
                 </div>
-                <div class="dc-card">
-                    <div class="dc-card-title">
-                        <i class="fa-solid fa-arrows-rotate"></i> 高频 / 重复词检测
+                <div class="dc-card dc-collapsible-card">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-arrows-rotate"></i> 高频 / 重复词检测</div>
+                            <span class="dc-card-badge dc-repeat-count-badge"></span>
+                        </div>
                         <span class="dc-title-actions">
                             <span class="dc-help" title="统计词汇或句式在指定范围内的出现频次。当频次达到阈值 m 时，在待处理文本中用指定标签包裹（如 <repeat>温热</repeat>），未达到则不打标。&#10;支持独立计数（适合 词1|词2 批量设置）与合并计数（适合句式模式）。&#10;注意：仅影响发送给模型的审阅文本，替换时标签会被自动剥离，不污染聊天记录。">
                                 <i class="fa-solid fa-circle-question"></i>
                             </span>
                         </span>
-                    </div>
-                    <label class="dc-switch">
-                        <input type="checkbox" id="decliche_repeat_enabled">
-                        <span class="dc-switch-track"></span>
-                        <span class="dc-switch-label">
-                            <b>启用高频词检测</b>
-                            <small>超出频次阈值的词汇或句式将被打上包裹标签发送给模型审阅</small>
-                        </span>
-                    </label>
-                    <div id="decliche_repeat_fields" class="dc-repeat-container">
-                        <div class="dc-grid2">
-                            <div class="dc-field">
-                                <label>默认包裹标签</label>
-                                <input type="text" id="decliche_repeat_tag" class="text_pole"
-                                    placeholder="例如：repeat 或 <repeat>$1</repeat>">
-                                <small class="dc-hint">可填标签名（默认 repeat）或含 $1/$&amp; 的完整包裹模板。</small>
-                            </div>
-                            <div class="dc-field">
-                                <label>提示词前文参考轮数 ({{prev_mes}})</label>
-                                <input type="number" id="decliche_prev_mes_rounds" class="text_pole" min="0" max="20" step="1" value="0">
-                                <small class="dc-hint">控制注入到 {{prev_mes}} 占位符的前文 AI 轮数（0 为关闭，1~20 为轮数）。</small>
-                            </div>
-                        </div>
-                        <div id="decliche_repeat_list" class="dc-repeat-list"></div>
-                        <div id="decliche_add_repeat" class="dc-btn dc-btn-ghost dc-btn-sm">
-                            <i class="fa-solid fa-plus"></i> 添加频次规则
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
                         </div>
                     </div>
-                    <small class="dc-hint">支持 <code>/pattern/flags</code> 或 <code>词1|词2</code> 正则。每条规则独立设定阈值 m、前文轮数 n（0为仅本回合）与计数方式。</small>
+                    <div class="dc-card-body">
+                        <label class="dc-switch">
+                            <input type="checkbox" id="decliche_repeat_enabled">
+                            <span class="dc-switch-track"></span>
+                            <span class="dc-switch-label">
+                                <b>启用高频词检测</b>
+                                <small>超出频次阈值的词汇或句式将被打上包裹标签发送给模型审阅</small>
+                            </span>
+                        </label>
+                        <div id="decliche_repeat_fields" class="dc-repeat-container">
+                            <div class="dc-grid2">
+                                <div class="dc-field">
+                                    <label>默认包裹标签</label>
+                                    <input type="text" id="decliche_repeat_tag" class="text_pole"
+                                        placeholder="例如：repeat 或 <repeat>$1</repeat>">
+                                    <small class="dc-hint">可填标签名（默认 repeat）或含 $1/$&amp; 的完整包裹模板。</small>
+                                </div>
+                                <div class="dc-field">
+                                    <label>提示词前文参考轮数 ({{prev_mes}})</label>
+                                    <input type="number" id="decliche_prev_mes_rounds" class="text_pole" min="0" max="20" step="1" value="0">
+                                    <small class="dc-hint">控制注入到 {{prev_mes}} 占位符的前文 AI 轮数（0 为关闭，1~20 为轮数）。</small>
+                                </div>
+                            </div>
+                            <div id="decliche_repeat_list" class="dc-repeat-list"></div>
+                            <div class="dc-row">
+                                <div id="decliche_add_repeat" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                    <i class="fa-solid fa-plus"></i> 添加频次规则
+                                </div>
+                                <div id="decliche_toggle_all_repeat" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                    <i class="fa-solid fa-angles-up-down"></i> 全部折叠 / 展开
+                                </div>
+                            </div>
+                        </div>
+                        <small class="dc-hint">支持 <code>/pattern/flags</code> 或 <code>词1|词2</code> 正则。每条规则独立设定阈值 m、前文轮数 n（0为仅本回合）与计数方式。</small>
+                    </div>
                 </div>
-                <div class="dc-card">
-                    <div class="dc-card-title">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i> 提示词设计器
+                <div class="dc-card dc-collapsible-card">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-wand-magic-sparkles"></i> 提示词设计器</div>
+                            <span class="dc-card-badge dc-prompt-count-badge"></span>
+                        </div>
                         <span class="dc-title-actions">
                             <span class="dc-help" title="按顺序发送给去八股模型的消息列表。可新增、删除、调整角色与顺序。&#10;可用占位符：{{mes}}（待处理正文）、{{prev_mes}}（前文 AI 回复参考）。">
                                 <i class="fa-solid fa-circle-question"></i>
                             </span>
                         </span>
-                    </div>
-                    <div class="dc-row dc-prompt-toolbar">
-                        <div id="decliche_add_prompt" class="dc-btn dc-btn-primary">
-                            <i class="fa-solid fa-plus"></i> 添加消息
-                        </div>
-                        <div id="decliche_reset_prompts" class="dc-btn dc-btn-ghost">
-                            <i class="fa-solid fa-arrow-rotate-left"></i> 恢复默认
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
                         </div>
                     </div>
-                    <div id="decliche_prompt_list" class="dc-prompt-list"></div>
-                    <small class="dc-hint">至少有一条消息须包含 <code>{{mes}}</code> 占位符。支持使用 <code>{{prev_mes}}</code> 引入前文参考。</small>
+                    <div class="dc-card-body">
+                        <div class="dc-row dc-prompt-toolbar">
+                            <div id="decliche_add_prompt" class="dc-btn dc-btn-primary">
+                                <i class="fa-solid fa-plus"></i> 添加消息
+                            </div>
+                            <div id="decliche_toggle_all_prompts" class="dc-btn dc-btn-ghost">
+                                <i class="fa-solid fa-angles-up-down"></i> 全部折叠 / 展开
+                            </div>
+                            <div id="decliche_reset_prompts" class="dc-btn dc-btn-ghost">
+                                <i class="fa-solid fa-arrow-rotate-left"></i> 恢复默认
+                            </div>
+                        </div>
+                        <div id="decliche_prompt_list" class="dc-prompt-list"></div>
+                        <small class="dc-hint">至少有一条消息须包含 <code>{{mes}}</code> 占位符。支持使用 <code>{{prev_mes}}</code> 引入前文参考。</small>
+                    </div>
                 </div>
 
-                <div class="dc-card">
-                    <div class="dc-card-title">
-                        <i class="fa-solid fa-file-arrow-down"></i> 配置导入 / 导出
+                <div class="dc-card dc-collapsible-card">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-file-arrow-down"></i> 配置导入 / 导出</div>
+                        </div>
                         <span class="dc-title-actions">
                             <span class="dc-help" title="导出/导入包含全部可改配置（提示词、采样参数、连接、提取规则等）。&#10;导出时会自动在扩展设置中保存一份备份，可随时点'恢复上次导出'还原。">
                                 <i class="fa-solid fa-circle-question"></i>
                             </span>
                         </span>
-                    </div>
-                    <div class="dc-row dc-prompt-toolbar">
-                        <div id="decliche_export_config" class="dc-btn dc-btn-primary">
-                            <i class="fa-solid fa-download"></i> 导出配置
-                        </div>
-                        <div id="decliche_import_config" class="dc-btn dc-btn-ghost">
-                            <i class="fa-solid fa-upload"></i> 导入配置
-                        </div>
-                        <div id="decliche_restore_backup" class="dc-btn dc-btn-ghost">
-                            <i class="fa-solid fa-clock-rotate-left"></i> 恢复上次导出
-                        </div>
-                        <div id="decliche_restore_factory" class="dc-btn dc-btn-ghost">
-                            <i class="fa-solid fa-industry"></i> 恢复出厂默认
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
                         </div>
                     </div>
-                    <small id="decliche_backup_info" class="dc-hint">尚无导出备份。</small>
-                    <input type="file" id="decliche_import_file" accept="application/json,.json" style="display:none">
+                    <div class="dc-card-body">
+                        <div class="dc-row dc-prompt-toolbar">
+                            <div id="decliche_export_config" class="dc-btn dc-btn-primary">
+                                <i class="fa-solid fa-download"></i> 导出配置
+                            </div>
+                            <div id="decliche_import_config" class="dc-btn dc-btn-ghost">
+                                <i class="fa-solid fa-upload"></i> 导入配置
+                            </div>
+                            <div id="decliche_restore_backup" class="dc-btn dc-btn-ghost">
+                                <i class="fa-solid fa-clock-rotate-left"></i> 恢复上次导出
+                            </div>
+                            <div id="decliche_restore_factory" class="dc-btn dc-btn-ghost">
+                                <i class="fa-solid fa-industry"></i> 恢复出厂默认
+                            </div>
+                        </div>
+                        <small id="decliche_backup_info" class="dc-hint">尚无导出备份。</small>
+                        <input type="file" id="decliche_import_file" accept="application/json,.json" style="display:none">
+                    </div>
                 </div>
             </div>
 
@@ -317,12 +391,14 @@
 <template id="decliche_prompt_item_tpl">
     <div class="dc-prompt-item">
         <div class="dc-prompt-head">
+            <div class="dc-mini-btn dc-collapse-prompt" title="折叠/展开消息"><i class="fa-solid fa-chevron-down dc-item-chevron"></i></div>
             <select class="dc-role-select text_pole">
                 <option value="system">系统</option>
                 <option value="user">用户</option>
                 <option value="assistant">AI</option>
             </select>
             <span class="dc-prompt-name" contenteditable="false"></span>
+            <span class="dc-prompt-preview" title="消息内容预览"></span>
             <span class="dc-spacer"></span>
             <span class="dc-mes-flag" title="该消息包含 {{mes}} 正文占位符">{{mes}}</span>
             <span class="dc-prev-mes-flag dc-hidden" title="该消息包含 {{prev_mes}} 前文参考占位符">{{prev_mes}}</span>
@@ -356,18 +432,22 @@
 <!-- 单条正则规则模板 -->
 <template id="decliche_regex_item_tpl">
     <div class="dc-regex-item">
-        <div class="dc-regex-fields">
-            <div class="dc-field dc-grow">
+        <div class="dc-regex-head">
+            <div class="dc-mini-btn dc-collapse-regex" title="折叠/展开规则"><i class="fa-solid fa-chevron-down dc-item-chevron"></i></div>
+            <span class="dc-regex-name">规则 #1</span>
+            <span class="dc-regex-preview" title="正则表达式预览"></span>
+            <span class="dc-spacer"></span>
+            <div class="dc-mini-btn dc-del-regex" title="删除"><i class="fa-solid fa-xmark"></i></div>
+        </div>
+        <div class="dc-regex-body">
+            <div class="dc-field">
                 <label>查找正则表达式 <small>(支持 /pattern/flags)</small></label>
                 <textarea class="text_pole dc-regex-find" rows="2" placeholder="例如：/((?:...))/gu"></textarea>
             </div>
-            <div class="dc-field dc-grow">
+            <div class="dc-field">
                 <label>替换为 <small>(支持 $1, $2, $&)</small></label>
                 <input type="text" class="text_pole dc-regex-replace" placeholder="例如：<clichés>$1</clichés>">
             </div>
-        </div>
-        <div class="dc-mini-btn dc-del-regex" title="删除">
-            <i class="fa-solid fa-xmark"></i>
         </div>
     </div>
 </template>
@@ -375,8 +455,15 @@
 <!-- 单条高频词规则模板 -->
 <template id="decliche_repeat_item_tpl">
     <div class="dc-repeat-item">
-        <div class="dc-repeat-fields">
-            <div class="dc-field dc-grow">
+        <div class="dc-repeat-head">
+            <div class="dc-mini-btn dc-collapse-repeat" title="折叠/展开规则"><i class="fa-solid fa-chevron-down dc-item-chevron"></i></div>
+            <span class="dc-repeat-name">规则 #1</span>
+            <span class="dc-repeat-preview" title="高频词规则预览"></span>
+            <span class="dc-spacer"></span>
+            <div class="dc-mini-btn dc-del-repeat" title="删除"><i class="fa-solid fa-xmark"></i></div>
+        </div>
+        <div class="dc-repeat-body">
+            <div class="dc-field">
                 <label>查找正则 / 词汇组合 <small>(支持 /pattern/flags 或 词1|词2)</small></label>
                 <textarea class="text_pole dc-repeat-find" rows="2" placeholder="例如：温热|发颤|紧绷 或 不是[^\s，。！？]+而是[^\s，。！？]+"></textarea>
             </div>

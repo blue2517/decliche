@@ -7,6 +7,7 @@
         "autoMode": false,
         "autoTriggerMode": "smart",
         "smartCondition": "<clichés> >= 2 || <repeat> >= 2 || (<clichés> + <repeat> >= 3)",
+        "maxRetries": 0,
         "profileId": "",
         "model": "",
         "promptPostProcessing": "default",
