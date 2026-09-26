@@ -482,6 +482,66 @@ function stripInjectedTags(s, settings = null) {
     }
 }
 
+// 获取所有需要被穿透处理的排除块正则（支持设置中的 excludeTags、purgeRules，并兜底常规思考标签）
+function getExcludedBlockRegexes(settings) {
+    const patterns = [];
+    if (settings?.excludeEnabled && settings?.excludeTags) {
+        const tags = parseTagList(settings.excludeTags);
+        for (const tag of tags) {
+            const esc = escapeRegex(tag);
+            patterns.push(`<${esc}(?=[\\s>])[^>]*>[\\s\\S]*?<\\/${esc}>`);
+        }
+    }
+    if (settings?.purgeEnabled && Array.isArray(settings?.purgeRules)) {
+        for (const rule of settings.purgeRules) {
+            const start = (rule?.start ?? '').trim();
+            const end = (rule?.end ?? '').trim();
+            if (start && end) {
+                patterns.push(`${escapeRegex(start)}[\\s\\S]*?${escapeRegex(end)}`);
+            }
+        }
+    }
+    // 无论用户 excludeTags 是否写了 thinking，均加入兜底保障
+    patterns.push('<thinking(?=[\\s>])[^>]*>[\\s\\S]*?<\\/thinking>');
+    patterns.push('<think(?=[\\s>])[^>]*>[\\s\\S]*?<\\/think>');
+    return patterns;
+}
+
+// 构建干净文本与原文物理下标的映射表
+function buildCleanMap(raw, tagPatterns) {
+    if (!tagPatterns || tagPatterns.length === 0) {
+        return { cleaned: raw, cleanToRaw: Array.from({ length: raw.length + 1 }, (_, i) => i), tagSpans: [] };
+    }
+    const combinedRegex = new RegExp(tagPatterns.join('|'), 'gi');
+    let cleaned = '';
+    const cleanToRaw = [];
+    const tagSpans = [];
+    let lastRawIdx = 0;
+    let match;
+
+    while ((match = combinedRegex.exec(raw)) !== null) {
+        const seg = raw.slice(lastRawIdx, match.index);
+        for (let i = 0; i < seg.length; i++) {
+            cleanToRaw.push(lastRawIdx + i);
+        }
+        cleaned += seg;
+        tagSpans.push({
+            start: match.index,
+            end: match.index + match[0].length,
+            cleanPos: cleaned.length,
+            text: match[0],
+        });
+        lastRawIdx = match.index + match[0].length;
+    }
+    const tail = raw.slice(lastRawIdx);
+    for (let i = 0; i < tail.length; i++) {
+        cleanToRaw.push(lastRawIdx + i);
+    }
+    cleaned += tail;
+    cleanToRaw.push(raw.length);
+    return { cleaned, cleanToRaw, tagSpans };
+}
+
 function applyEditBlocks(text, blocks, settings = null) {
     let result = text;
     let applied = 0;
@@ -492,6 +552,8 @@ function applyEditBlocks(text, blocks, settings = null) {
         let { search, replace } = block;
         // 清理 replace 中可能残留的临时标记，避免污染最终正文
         replace = stripInjectedTags(replace, settings);
+        // 清理中文标点前可能误带的多余空格（如 "词语 ，" -> "词语，"）
+        replace = replace.replace(/\s+([，。！？；：、])/g, '$1');
 
         let firstIdx = result.indexOf(search);
 
@@ -520,6 +582,64 @@ function applyEditBlocks(text, blocks, settings = null) {
             }
 
             if (looseIdx.index === -1) {
+                // 启用标签穿透与坐标映射匹配（解决正文中途插入思考块/排除标签导致的断裂）
+                const tagPatterns = getExcludedBlockRegexes(settings);
+                const { cleaned, cleanToRaw, tagSpans } = buildCleanMap(result, tagPatterns);
+
+                let mappedLoose = looseFind(cleaned, search);
+                let targetMappedSearch = search;
+                if (mappedLoose.index === -1) {
+                    const cleanSearch = stripInjectedTags(search, settings);
+                    if (cleanSearch !== search) {
+                        mappedLoose = looseFind(cleaned, cleanSearch);
+                        if (mappedLoose.index !== -1) {
+                            targetMappedSearch = cleanSearch;
+                        }
+                    }
+                }
+
+                if (mappedLoose.index !== -1) {
+                    const cleanStart = mappedLoose.index;
+                    const cleanEnd = mappedLoose.index + mappedLoose.length;
+                    const rawStart = cleanToRaw[cleanStart];
+                    const rawEnd = cleanToRaw[cleanEnd];
+
+                    // 找出该匹配区间内被截断的排除块（如中途思考块）
+                    const caughtTags = tagSpans.filter((span) => span.start >= rawStart && span.end <= rawEnd);
+
+                    let finalReplace = replace;
+                    if (caughtTags.length > 0) {
+                        // 按 cleanPos 降序排序，从后往前插入，确保前面的偏移不被破坏
+                        caughtTags.sort((a, b) => b.cleanPos - a.cleanPos);
+                        const cleanReplaceBase = finalReplace;
+                        for (const tag of caughtTags) {
+                            const ratio = (tag.cleanPos - cleanStart) / (cleanEnd - cleanStart);
+                            const targetPos = Math.round(cleanReplaceBase.length * Math.max(0, Math.min(1, ratio)));
+
+                            // 优先在 targetPos 附近的标点后断句插回
+                            const punctRegex = /[。！？；\n]/g;
+                            let bestIdx = -1;
+                            let bestDist = Infinity;
+                            let pm;
+                            while ((pm = punctRegex.exec(cleanReplaceBase)) !== null) {
+                                const splitPoint = pm.index + 1;
+                                const dist = Math.abs(splitPoint - targetPos);
+                                if (dist < bestDist) {
+                                    bestDist = dist;
+                                    bestIdx = splitPoint;
+                                }
+                            }
+                            const insertIdx = bestIdx !== -1 ? bestIdx : targetPos;
+                            finalReplace = finalReplace.slice(0, insertIdx) + tag.text + finalReplace.slice(insertIdx);
+                        }
+                    }
+
+                    result = result.slice(0, rawStart) + finalReplace + result.slice(rawEnd);
+                    applied++;
+                    details.push({ status: 'applied_tag_preserved', search: targetMappedSearch, replace: finalReplace });
+                    continue;
+                }
+
                 failed++;
                 details.push({ status: 'not_found', search, replace });
                 continue;
