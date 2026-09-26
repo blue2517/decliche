@@ -391,6 +391,7 @@
 <template id="decliche_prompt_item_tpl">
     <div class="dc-prompt-item">
         <div class="dc-prompt-head">
+            <div class="dc-mini-btn dc-drag-handle drag-handle" title="按住拖拽排序"><i class="fa-solid fa-grip-vertical"></i></div>
             <div class="dc-mini-btn dc-collapse-prompt" title="折叠/展开消息"><i class="fa-solid fa-chevron-down dc-item-chevron"></i></div>
             <select class="dc-role-select text_pole">
                 <option value="system">系统</option>
@@ -403,6 +404,7 @@
             <span class="dc-mes-flag" title="该消息包含 {{mes}} 正文占位符">{{mes}}</span>
             <span class="dc-prev-mes-flag dc-hidden" title="该消息包含 {{prev_mes}} 前文参考占位符">{{prev_mes}}</span>
             <div class="dc-prompt-ctrls">
+                <div class="dc-mini-btn dc-move-top-prompt" title="置顶"><i class="fa-solid fa-angles-up"></i></div>
                 <div class="dc-mini-btn dc-move-up" title="上移"><i class="fa-solid fa-arrow-up"></i></div>
                 <div class="dc-mini-btn dc-move-down" title="下移"><i class="fa-solid fa-arrow-down"></i></div>
                 <div class="dc-mini-btn dc-del-prompt" title="删除"><i class="fa-solid fa-xmark"></i></div>
@@ -433,11 +435,17 @@
 <template id="decliche_regex_item_tpl">
     <div class="dc-regex-item">
         <div class="dc-regex-head">
+            <div class="dc-mini-btn dc-drag-handle drag-handle" title="按住拖拽排序"><i class="fa-solid fa-grip-vertical"></i></div>
             <div class="dc-mini-btn dc-collapse-regex" title="折叠/展开规则"><i class="fa-solid fa-chevron-down dc-item-chevron"></i></div>
             <span class="dc-regex-name">规则 #1</span>
             <span class="dc-regex-preview" title="正则表达式预览"></span>
             <span class="dc-spacer"></span>
-            <div class="dc-mini-btn dc-del-regex" title="删除"><i class="fa-solid fa-xmark"></i></div>
+            <div class="dc-item-ctrls">
+                <div class="dc-mini-btn dc-move-top-regex" title="置顶"><i class="fa-solid fa-angles-up"></i></div>
+                <div class="dc-mini-btn dc-move-up-regex" title="上移"><i class="fa-solid fa-arrow-up"></i></div>
+                <div class="dc-mini-btn dc-move-down-regex" title="下移"><i class="fa-solid fa-arrow-down"></i></div>
+                <div class="dc-mini-btn dc-del-regex" title="删除"><i class="fa-solid fa-xmark"></i></div>
+            </div>
         </div>
         <div class="dc-regex-body">
             <div class="dc-field">
@@ -456,11 +464,17 @@
 <template id="decliche_repeat_item_tpl">
     <div class="dc-repeat-item">
         <div class="dc-repeat-head">
+            <div class="dc-mini-btn dc-drag-handle drag-handle" title="按住拖拽排序"><i class="fa-solid fa-grip-vertical"></i></div>
             <div class="dc-mini-btn dc-collapse-repeat" title="折叠/展开规则"><i class="fa-solid fa-chevron-down dc-item-chevron"></i></div>
             <span class="dc-repeat-name">规则 #1</span>
             <span class="dc-repeat-preview" title="高频词规则预览"></span>
             <span class="dc-spacer"></span>
-            <div class="dc-mini-btn dc-del-repeat" title="删除"><i class="fa-solid fa-xmark"></i></div>
+            <div class="dc-item-ctrls">
+                <div class="dc-mini-btn dc-move-top-repeat" title="置顶"><i class="fa-solid fa-angles-up"></i></div>
+                <div class="dc-mini-btn dc-move-up-repeat" title="上移"><i class="fa-solid fa-arrow-up"></i></div>
+                <div class="dc-mini-btn dc-move-down-repeat" title="下移"><i class="fa-solid fa-arrow-down"></i></div>
+                <div class="dc-mini-btn dc-del-repeat" title="删除"><i class="fa-solid fa-xmark"></i></div>
+            </div>
         </div>
         <div class="dc-repeat-body">
             <div class="dc-field">

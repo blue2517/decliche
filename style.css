@@ -616,9 +616,26 @@
     opacity: 0.9;
 }
 
-#decliche_settings .dc-prompt-ctrls {
+#decliche_settings .dc-prompt-ctrls,
+#decliche_settings .dc-item-ctrls {
     display: flex;
     gap: 4px;
+    align-items: center;
+}
+
+#decliche_settings .dc-drag-handle {
+    cursor: grab;
+    opacity: 0.45;
+    user-select: none;
+}
+
+#decliche_settings .dc-drag-handle:hover {
+    opacity: 1;
+    color: var(--dc-accent, #4facfe);
+}
+
+#decliche_settings .dc-drag-handle:active {
+    cursor: grabbing;
 }
 
 #decliche_settings .dc-mini-btn {
@@ -634,6 +651,12 @@
     font-size: 0.85em;
 }
 
+#decliche_settings .dc-mini-btn.dc-disabled {
+    opacity: 0.2 !important;
+    cursor: not-allowed !important;
+    pointer-events: none;
+}
+
 #decliche_settings .dc-mini-btn:hover {
     background: rgba(127, 127, 127, 0.25);
     opacity: 1;
@@ -644,6 +667,21 @@
 #decliche_settings .dc-del-repeat:hover {
     background: var(--fullred, #c0392b);
     color: #fff;
+}
+
+/* jQuery UI 拖拽占位与浮动效果 */
+#decliche_settings .ui-sortable-placeholder {
+    visibility: visible !important;
+    background: rgba(255, 255, 255, 0.04) !important;
+    border: 1px dashed var(--dc-accent, #4facfe) !important;
+    border-radius: var(--dc-radius, 8px) !important;
+    min-height: 38px !important;
+}
+
+#decliche_settings .ui-sortable-helper {
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
+    opacity: 0.95 !important;
+    background: var(--dc-bg-card, #252830) !important;
 }
 
 #decliche_settings .dc-prompt-content {
@@ -688,11 +726,11 @@
 #decliche_settings .dc-repeat-preview,
 #decliche_settings .dc-prompt-preview {
     font-size: 0.76em;
-    opacity: 0.55;
+    opacity: 0.6;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 240px;
+    max-width: min(520px, 50vw);
     font-family: var(--monoFontFamily, monospace);
     display: none;
 }

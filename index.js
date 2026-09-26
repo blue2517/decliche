@@ -1538,6 +1538,11 @@ function updateCardBadges() {
     $('.dc-prompt-count-badge').text(`${promptCount} 条消息`);
 }
 
+// 条目折叠状态记忆（用 WeakSet 关联规则对象，数组重排时不丢失状态且不污染持久化配置）
+const collapsedPrompts = new WeakSet();
+const collapsedRegexRules = new WeakSet();
+const collapsedRepeatRules = new WeakSet();
+
 // ===========================================================================
 // 设置 UI — 提示词设计器
 // ===========================================================================
@@ -1550,7 +1555,9 @@ function renderPromptDesigner() {
     $list.empty();
 
     const tpl = document.getElementById('decliche_prompt_item_tpl');
+    if (!tpl) return;
 
+    const total = settings.prompts.length;
     settings.prompts.forEach((prompt, index) => {
         const node = tpl.content.firstElementChild.cloneNode(true);
         const $item = $(node);
@@ -1562,6 +1569,19 @@ function renderPromptDesigner() {
 
         const previewText = (prompt.content || '').trim().replace(/\s+/g, ' ');
         $item.find('.dc-prompt-preview').text(previewText ? `: ${previewText}` : ' (空)');
+
+        // 边界控制按钮禁用态
+        if (index === 0) {
+            $item.find('.dc-move-top-prompt, .dc-move-up').addClass('dc-disabled').attr('title', '已在顶部');
+        }
+        if (index === total - 1) {
+            $item.find('.dc-move-down').addClass('dc-disabled').attr('title', '已在底部');
+        }
+
+        // 维持折叠状态
+        if (collapsedPrompts.has(prompt)) {
+            $item.addClass('dc-item-collapsed');
+        }
 
         $list.append($item);
 
@@ -1576,7 +1596,37 @@ function renderPromptDesigner() {
     // 至少一条含 {{mes}} 的校验提示
     const anyMes = settings.prompts.some((p) => /\{\{mes\}\}/.test(p.content || ''));
     $('#decliche_prompt_list').toggleClass('dc-missing-mes', !anyMes);
+    initPromptSortable();
     updateCardBadges();
+}
+
+function initPromptSortable() {
+    const $list = $('#decliche_prompt_list');
+    if (!$list.length || typeof $list.sortable !== 'function') return;
+    if ($list.sortable('instance')) {
+        $list.sortable('destroy');
+    }
+    const settings = getSettings();
+    $list.sortable({
+        handle: '.dc-drag-handle',
+        axis: 'y',
+        placeholder: 'ui-sortable-placeholder',
+        delay: 50,
+        stop: function () {
+            const newPrompts = [];
+            $list.children('.dc-prompt-item').each(function () {
+                const oldIndex = Number($(this).attr('data-index'));
+                if (settings.prompts[oldIndex]) {
+                    newPrompts.push(settings.prompts[oldIndex]);
+                }
+            });
+            if (newPrompts.length === settings.prompts.length) {
+                settings.prompts = newPrompts;
+                saveSettingsDebounced();
+            }
+            renderPromptDesigner();
+        },
+    });
 }
 
 function bindPromptDesignerEvents() {
@@ -1586,19 +1636,40 @@ function bindPromptDesignerEvents() {
     // 折叠/展开单条消息
     $list.on('click', '.dc-collapse-prompt', function (e) {
         e.stopPropagation();
-        $(this).closest('.dc-prompt-item').toggleClass('dc-item-collapsed');
+        const $item = $(this).closest('.dc-prompt-item');
+        const index = Number($item.attr('data-index'));
+        const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
+        const p = settings.prompts[index];
+        if (p) {
+            if (isCollapsed) collapsedPrompts.add(p);
+            else collapsedPrompts.delete(p);
+        }
     });
 
     $list.on('click', '.dc-prompt-head', function (e) {
         if ($(e.target).closest('input, select, textarea, .dc-mini-btn, .dc-mes-flag, .dc-prev-mes-flag').length) return;
-        $(this).closest('.dc-prompt-item').toggleClass('dc-item-collapsed');
+        const $item = $(this).closest('.dc-prompt-item');
+        const index = Number($item.attr('data-index'));
+        const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
+        const p = settings.prompts[index];
+        if (p) {
+            if (isCollapsed) collapsedPrompts.add(p);
+            else collapsedPrompts.delete(p);
+        }
     });
 
     // 全部折叠 / 展开消息
     $('#decliche_toggle_all_prompts').on('click', function () {
         const $items = $('#decliche_prompt_list .dc-prompt-item');
         const allCollapsed = $items.toArray().every((el) => $(el).hasClass('dc-item-collapsed'));
-        $items.toggleClass('dc-item-collapsed', !allCollapsed);
+        const willCollapse = !allCollapsed;
+        $items.toggleClass('dc-item-collapsed', willCollapse);
+        if (Array.isArray(settings.prompts)) {
+            settings.prompts.forEach((p) => {
+                if (willCollapse) collapsedPrompts.add(p);
+                else collapsedPrompts.delete(p);
+            });
+        }
     });
 
     // 角色变更
@@ -1626,7 +1697,8 @@ function bindPromptDesignerEvents() {
     });
 
     // 删除
-    $list.on('click', '.dc-del-prompt', function () {
+    $list.on('click', '.dc-del-prompt', function (e) {
+        e.stopPropagation();
         const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
         if (settings.prompts.length <= 1) {
             toastr.warning('至少需要保留一条消息。', LOG);
@@ -1637,19 +1709,32 @@ function bindPromptDesignerEvents() {
         renderPromptDesigner();
     });
 
-    // 上移
-    $list.on('click', '.dc-move-up', function () {
+    // 置顶
+    $list.on('click', '.dc-move-top-prompt', function (e) {
+        e.stopPropagation();
         const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
-        if (index <= 0) return;
+        if (index <= 0 || !settings.prompts[index]) return;
+        const [p] = settings.prompts.splice(index, 1);
+        settings.prompts.unshift(p);
+        saveSettingsDebounced();
+        renderPromptDesigner();
+    });
+
+    // 上移
+    $list.on('click', '.dc-move-up', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        if (index <= 0 || !settings.prompts[index]) return;
         [settings.prompts[index - 1], settings.prompts[index]] = [settings.prompts[index], settings.prompts[index - 1]];
         saveSettingsDebounced();
         renderPromptDesigner();
     });
 
     // 下移
-    $list.on('click', '.dc-move-down', function () {
+    $list.on('click', '.dc-move-down', function (e) {
+        e.stopPropagation();
         const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
-        if (index >= settings.prompts.length - 1) return;
+        if (index < 0 || index >= settings.prompts.length - 1 || !settings.prompts[index]) return;
         [settings.prompts[index + 1], settings.prompts[index]] = [settings.prompts[index], settings.prompts[index + 1]];
         saveSettingsDebounced();
         renderPromptDesigner();
@@ -1758,6 +1843,7 @@ function renderRegexRules() {
         settings.regexRules = [structuredClone(DEFAULT_REGEX_RULE)];
     }
 
+    const total = settings.regexRules.length;
     settings.regexRules.forEach((rule, index) => {
         const node = tpl.content.firstElementChild.cloneNode(true);
         const $item = $(node);
@@ -1771,9 +1857,53 @@ function renderRegexRules() {
         const preview = findShort ? `${findShort} → ${replaceShort}` : '(空规则)';
         $item.find('.dc-regex-preview').text(`: ${preview}`);
 
+        // 边界控制按钮禁用态
+        if (index === 0) {
+            $item.find('.dc-move-top-regex, .dc-move-up-regex').addClass('dc-disabled').attr('title', '已在顶部');
+        }
+        if (index === total - 1) {
+            $item.find('.dc-move-down-regex').addClass('dc-disabled').attr('title', '已在底部');
+        }
+
+        // 维持折叠状态
+        if (collapsedRegexRules.has(rule)) {
+            $item.addClass('dc-item-collapsed');
+        }
+
         $list.append($item);
     });
+
+    initRegexSortable();
     updateCardBadges();
+}
+
+function initRegexSortable() {
+    const $list = $('#decliche_regex_list');
+    if (!$list.length || typeof $list.sortable !== 'function') return;
+    if ($list.sortable('instance')) {
+        $list.sortable('destroy');
+    }
+    const settings = getSettings();
+    $list.sortable({
+        handle: '.dc-drag-handle',
+        axis: 'y',
+        placeholder: 'ui-sortable-placeholder',
+        delay: 50,
+        stop: function () {
+            const newRules = [];
+            $list.children('.dc-regex-item').each(function () {
+                const oldIndex = Number($(this).attr('data-index'));
+                if (settings.regexRules[oldIndex]) {
+                    newRules.push(settings.regexRules[oldIndex]);
+                }
+            });
+            if (newRules.length === settings.regexRules.length) {
+                settings.regexRules = newRules;
+                saveSettingsDebounced();
+            }
+            renderRegexRules();
+        },
+    });
 }
 
 function bindRegexEvents() {
@@ -1783,19 +1913,40 @@ function bindRegexEvents() {
     // 折叠/展开单条规则
     $list.on('click', '.dc-collapse-regex', function (e) {
         e.stopPropagation();
-        $(this).closest('.dc-regex-item').toggleClass('dc-item-collapsed');
+        const $item = $(this).closest('.dc-regex-item');
+        const index = Number($item.attr('data-index'));
+        const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
+        const rule = settings.regexRules[index];
+        if (rule) {
+            if (isCollapsed) collapsedRegexRules.add(rule);
+            else collapsedRegexRules.delete(rule);
+        }
     });
 
     $list.on('click', '.dc-regex-head', function (e) {
         if ($(e.target).closest('input, select, textarea, .dc-mini-btn').length) return;
-        $(this).closest('.dc-regex-item').toggleClass('dc-item-collapsed');
+        const $item = $(this).closest('.dc-regex-item');
+        const index = Number($item.attr('data-index'));
+        const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
+        const rule = settings.regexRules[index];
+        if (rule) {
+            if (isCollapsed) collapsedRegexRules.add(rule);
+            else collapsedRegexRules.delete(rule);
+        }
     });
 
     // 全部折叠 / 展开
     $('#decliche_toggle_all_regex').on('click', function () {
         const $items = $('#decliche_regex_list .dc-regex-item');
         const allCollapsed = $items.toArray().every((el) => $(el).hasClass('dc-item-collapsed'));
-        $items.toggleClass('dc-item-collapsed', !allCollapsed);
+        const willCollapse = !allCollapsed;
+        $items.toggleClass('dc-item-collapsed', willCollapse);
+        if (Array.isArray(settings.regexRules)) {
+            settings.regexRules.forEach((r) => {
+                if (willCollapse) collapsedRegexRules.add(r);
+                else collapsedRegexRules.delete(r);
+            });
+        }
     });
 
     function updateItemPreview($item, index) {
@@ -1830,7 +1981,8 @@ function bindRegexEvents() {
     });
 
     // 删除规则
-    $list.on('click', '.dc-del-regex', function () {
+    $list.on('click', '.dc-del-regex', function (e) {
+        e.stopPropagation();
         const index = Number($(this).closest('.dc-regex-item').attr('data-index'));
         if (settings.regexRules.length <= 1) {
             settings.regexRules = [{ find: '', replace: '' }];
@@ -1839,6 +1991,37 @@ function bindRegexEvents() {
             return;
         }
         settings.regexRules.splice(index, 1);
+        saveSettingsDebounced();
+        renderRegexRules();
+    });
+
+    // 置顶规则
+    $list.on('click', '.dc-move-top-regex', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-regex-item').attr('data-index'));
+        if (index <= 0 || !settings.regexRules[index]) return;
+        const [rule] = settings.regexRules.splice(index, 1);
+        settings.regexRules.unshift(rule);
+        saveSettingsDebounced();
+        renderRegexRules();
+    });
+
+    // 上移规则
+    $list.on('click', '.dc-move-up-regex', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-regex-item').attr('data-index'));
+        if (index <= 0 || !settings.regexRules[index]) return;
+        [settings.regexRules[index - 1], settings.regexRules[index]] = [settings.regexRules[index], settings.regexRules[index - 1]];
+        saveSettingsDebounced();
+        renderRegexRules();
+    });
+
+    // 下移规则
+    $list.on('click', '.dc-move-down-regex', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-regex-item').attr('data-index'));
+        if (index < 0 || index >= settings.regexRules.length - 1 || !settings.regexRules[index]) return;
+        [settings.regexRules[index + 1], settings.regexRules[index]] = [settings.regexRules[index], settings.regexRules[index + 1]];
         saveSettingsDebounced();
         renderRegexRules();
     });
@@ -1868,6 +2051,7 @@ function renderRepeatRules() {
         settings.repeatRules = [structuredClone(DEFAULT_REPEAT_RULE)];
     }
 
+    const total = settings.repeatRules.length;
     settings.repeatRules.forEach((rule, index) => {
         const node = tpl.content.firstElementChild.cloneNode(true);
         const $item = $(node);
@@ -1884,9 +2068,53 @@ function renderRepeatRules() {
         const preview = findShort ? `${findShort} (>=${rule.minCount ?? 2}次, ${roundsText}, ${modeText})` : '(空规则)';
         $item.find('.dc-repeat-preview').text(`: ${preview}`);
 
+        // 边界控制按钮禁用态
+        if (index === 0) {
+            $item.find('.dc-move-top-repeat, .dc-move-up-repeat').addClass('dc-disabled').attr('title', '已在顶部');
+        }
+        if (index === total - 1) {
+            $item.find('.dc-move-down-repeat').addClass('dc-disabled').attr('title', '已在底部');
+        }
+
+        // 维持折叠状态
+        if (collapsedRepeatRules.has(rule)) {
+            $item.addClass('dc-item-collapsed');
+        }
+
         $list.append($item);
     });
+
+    initRepeatSortable();
     updateCardBadges();
+}
+
+function initRepeatSortable() {
+    const $list = $('#decliche_repeat_list');
+    if (!$list.length || typeof $list.sortable !== 'function') return;
+    if ($list.sortable('instance')) {
+        $list.sortable('destroy');
+    }
+    const settings = getSettings();
+    $list.sortable({
+        handle: '.dc-drag-handle',
+        axis: 'y',
+        placeholder: 'ui-sortable-placeholder',
+        delay: 50,
+        stop: function () {
+            const newRules = [];
+            $list.children('.dc-repeat-item').each(function () {
+                const oldIndex = Number($(this).attr('data-index'));
+                if (settings.repeatRules[oldIndex]) {
+                    newRules.push(settings.repeatRules[oldIndex]);
+                }
+            });
+            if (newRules.length === settings.repeatRules.length) {
+                settings.repeatRules = newRules;
+                saveSettingsDebounced();
+            }
+            renderRepeatRules();
+        },
+    });
 }
 
 function bindRepeatEvents() {
@@ -1896,19 +2124,40 @@ function bindRepeatEvents() {
     // 折叠/展开单条规则
     $list.on('click', '.dc-collapse-repeat', function (e) {
         e.stopPropagation();
-        $(this).closest('.dc-repeat-item').toggleClass('dc-item-collapsed');
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
+        const rule = settings.repeatRules[index];
+        if (rule) {
+            if (isCollapsed) collapsedRepeatRules.add(rule);
+            else collapsedRepeatRules.delete(rule);
+        }
     });
 
     $list.on('click', '.dc-repeat-head', function (e) {
         if ($(e.target).closest('input, select, textarea, .dc-mini-btn').length) return;
-        $(this).closest('.dc-repeat-item').toggleClass('dc-item-collapsed');
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
+        const rule = settings.repeatRules[index];
+        if (rule) {
+            if (isCollapsed) collapsedRepeatRules.add(rule);
+            else collapsedRepeatRules.delete(rule);
+        }
     });
 
     // 全部折叠 / 展开
     $('#decliche_toggle_all_repeat').on('click', function () {
         const $items = $('#decliche_repeat_list .dc-repeat-item');
         const allCollapsed = $items.toArray().every((el) => $(el).hasClass('dc-item-collapsed'));
-        $items.toggleClass('dc-item-collapsed', !allCollapsed);
+        const willCollapse = !allCollapsed;
+        $items.toggleClass('dc-item-collapsed', willCollapse);
+        if (Array.isArray(settings.repeatRules)) {
+            settings.repeatRules.forEach((r) => {
+                if (willCollapse) collapsedRepeatRules.add(r);
+                else collapsedRepeatRules.delete(r);
+            });
+        }
     });
 
     function updateItemPreview($item, index) {
@@ -1968,7 +2217,8 @@ function bindRepeatEvents() {
     });
 
     // 删除规则
-    $list.on('click', '.dc-del-repeat', function () {
+    $list.on('click', '.dc-del-repeat', function (e) {
+        e.stopPropagation();
         const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
         if (settings.repeatRules.length <= 1) {
             settings.repeatRules = [{ find: '', minCount: 2, rounds: 0, mode: 'individual', tag: '' }];
@@ -1977,6 +2227,37 @@ function bindRepeatEvents() {
             return;
         }
         settings.repeatRules.splice(index, 1);
+        saveSettingsDebounced();
+        renderRepeatRules();
+    });
+
+    // 置顶规则
+    $list.on('click', '.dc-move-top-repeat', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        if (index <= 0 || !settings.repeatRules[index]) return;
+        const [rule] = settings.repeatRules.splice(index, 1);
+        settings.repeatRules.unshift(rule);
+        saveSettingsDebounced();
+        renderRepeatRules();
+    });
+
+    // 上移规则
+    $list.on('click', '.dc-move-up-repeat', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        if (index <= 0 || !settings.repeatRules[index]) return;
+        [settings.repeatRules[index - 1], settings.repeatRules[index]] = [settings.repeatRules[index], settings.repeatRules[index - 1]];
+        saveSettingsDebounced();
+        renderRepeatRules();
+    });
+
+    // 下移规则
+    $list.on('click', '.dc-move-down-repeat', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
+        if (index < 0 || index >= settings.repeatRules.length - 1 || !settings.repeatRules[index]) return;
+        [settings.repeatRules[index + 1], settings.repeatRules[index]] = [settings.repeatRules[index], settings.repeatRules[index + 1]];
         saveSettingsDebounced();
         renderRepeatRules();
     });
