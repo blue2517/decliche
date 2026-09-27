@@ -39,6 +39,9 @@
         "repeatRules": [
             {
                 "find": "温热|发颤|紧绷",
+                "tiers": [
+                    { "minCount": 2, "rounds": 0 }
+                ],
                 "minCount": 2,
                 "rounds": 0,
                 "mode": "individual",

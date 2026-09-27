@@ -27,6 +27,7 @@ const DEFAULT_REGEX_RULE = {
 // 默认高频词/重复词标记规则
 const DEFAULT_REPEAT_RULE = {
     find: '温热|发颤|紧绷',
+    tiers: [{ minCount: 2, rounds: 0 }],
     minCount: 2,
     rounds: 0,
     mode: 'individual',
@@ -240,13 +241,25 @@ function getSettings() {
             s.purgeRules = [{ start: '<!--', end: '-->' }];
         }
     }
-    // repeatRules 缺失时填充默认值，并平滑兼容缺省 rounds 的旧配置
+    // repeatRules 缺失时填充默认值，并平滑兼容缺省 rounds / tiers 的旧配置
     if (!Array.isArray(s.repeatRules) || s.repeatRules.length === 0) {
         s.repeatRules = [structuredClone(DEFAULT_REPEAT_RULE)];
     } else {
         for (const r of s.repeatRules) {
             if (r.rounds === undefined) {
                 r.rounds = (s.repeatIncludeHistory && s.prevMesRounds) ? Number(s.prevMesRounds) : 0;
+            }
+            if (!Array.isArray(r.tiers) || r.tiers.length === 0) {
+                r.tiers = [{
+                    minCount: Number.isInteger(Number(r.minCount)) && Number(r.minCount) > 0 ? Number(r.minCount) : 2,
+                    rounds: Number.isInteger(Number(r.rounds)) && Number(r.rounds) >= 0 ? Number(r.rounds) : 0,
+                }];
+            }
+            if (r.minCount === undefined) {
+                r.minCount = r.tiers[0].minCount;
+            }
+            if (r.rounds === undefined) {
+                r.rounds = r.tiers[0].rounds;
             }
         }
     }
@@ -347,13 +360,23 @@ function applyImportedConfig(settings, raw) {
             if (!Array.isArray(v)) return null;
             return v
                 .filter((r) => r && typeof r === 'object')
-                .map((r) => ({
-                    find: String(r.find ?? ''),
-                    minCount: Number.isInteger(Number(r.minCount)) && Number(r.minCount) > 0 ? Number(r.minCount) : 2,
-                    rounds: Number.isInteger(Number(r.rounds)) && Number(r.rounds) >= 0 ? Number(r.rounds) : 0,
-                    mode: r.mode === 'merged' ? 'merged' : 'individual',
-                    tag: String(r.tag ?? ''),
-                }));
+                .map((r) => {
+                    const rawTiers = Array.isArray(r.tiers) && r.tiers.length > 0
+                        ? r.tiers
+                        : [{ minCount: r.minCount ?? 2, rounds: r.rounds ?? 0 }];
+                    const tiers = rawTiers.map((t) => ({
+                        minCount: Number.isInteger(Number(t?.minCount)) && Number(t.minCount) > 0 ? Number(t.minCount) : 2,
+                        rounds: Number.isInteger(Number(t?.rounds)) && Number(t.rounds) >= 0 ? Number(t.rounds) : 0,
+                    }));
+                    return {
+                        find: String(r.find ?? ''),
+                        tiers,
+                        minCount: tiers[0].minCount,
+                        rounds: tiers[0].rounds,
+                        mode: r.mode === 'merged' ? 'merged' : 'individual',
+                        tag: String(r.tag ?? ''),
+                    };
+                });
         },
         temperature: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.temperature),
         topP: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.topP),
@@ -828,6 +851,77 @@ function buildReplaceTemplate(tagConfig, defaultTag) {
     return `<${rawTag}>$&</${rawTag}>`;
 }
 
+// 检测指定 offset 位置是否处于 targetTag 标签之内（只防同名标签双套，不影响其他异名标签）
+function isInsideTargetTag(fullText, offset, matchLen, targetTag) {
+    if (!targetTag || typeof fullText !== 'string' || typeof offset !== 'number') return false;
+    const before = fullText.slice(0, offset);
+    const esc = escapeRegex(targetTag);
+    const openRe = new RegExp(`<${esc}(?:\\s+[^>]*)?>`, 'gi');
+    const closeRe = new RegExp(`</${esc}>`, 'gi');
+    let lastOpen = -1;
+    let lastClose = -1;
+    let m;
+    while ((m = openRe.exec(before)) !== null) lastOpen = m.index;
+    if (lastOpen === -1) return false;
+    while ((m = closeRe.exec(before)) !== null) lastClose = m.index;
+    if (lastOpen > lastClose) {
+        const after = fullText.slice(offset + matchLen);
+        const nextCloseRe = new RegExp(`</${esc}>`, 'i');
+        return nextCloseRe.test(after);
+    }
+    return false;
+}
+
+// 安全标签替换函数：防止在已有同名标签内嵌套、防止截断已有标签尖括号边界
+function replaceSafely(str, re, replaceTpl, targetTag) {
+    if (!str || !re) return str;
+    return str.replace(re, (match, ...args) => {
+        // 如果匹配项包含 < 或 >，说明横跨了标签边界，避免切碎已有标签
+        if (match.includes('<') || match.includes('>')) {
+            return match;
+        }
+        const offset = args[args.length - 2];
+        const full = args[args.length - 1];
+        // 如果当前位置已经处于 targetTag 同名标签内部，直接返回 match，不再二次包裹
+        if (targetTag && isInsideTargetTag(full, offset, match.length, targetTag)) {
+            return match;
+        }
+        const p1 = typeof args[0] === 'string' && args.length > 2 ? args[0] : undefined;
+        if (replaceTpl.includes('$1') && p1 !== undefined) {
+            return replaceTpl.replace(/\$1/g, p1);
+        }
+        return replaceTpl.replace(/\$(?:&|1)/g, match);
+    });
+}
+
+// 后置同名标签折叠收敛（严格仅折叠同名重复标签，如 <repeat><repeat> -> <repeat>）
+function collapseIdenticalTags(str, tagName) {
+    if (!str || typeof str !== 'string' || !tagName) return str;
+    const esc = escapeRegex(tagName);
+    const openRe = new RegExp(`(<${esc}(?:\\s+[^>]*)?>)(?:\\s*<${esc}(?:\\s+[^>]*)?>)+`, 'gi');
+    const closeRe = new RegExp(`(</${esc}>)(?:\\s*</${esc}>)+`, 'gi');
+    return str.replace(openRe, '$1').replace(closeRe, '$1');
+}
+
+// 计算所有启用高频词规则中所需回溯的最大前文轮数
+function getMaxRepeatRounds(settings) {
+    let max = 0;
+    if (settings?.repeatEnabled && Array.isArray(settings?.repeatRules)) {
+        for (const rule of settings.repeatRules) {
+            const tiers = Array.isArray(rule?.tiers) && rule.tiers.length > 0
+                ? rule.tiers
+                : [{ minCount: rule?.minCount ?? 2, rounds: rule?.rounds ?? 0 }];
+            for (const t of tiers) {
+                const rRounds = Number.isInteger(Number(t?.rounds)) && Number(t.rounds) > 0 ? Number(t.rounds) : 0;
+                if (rRounds > max) {
+                    max = rRounds;
+                }
+            }
+        }
+    }
+    return max;
+}
+
 // 执行对待优化文本的高频词/重复词检测与条件打标
 function applyRepeatRules(text, prevTexts, settings) {
     if (!text || !Array.isArray(settings.repeatRules) || settings.repeatRules.length === 0) {
@@ -836,22 +930,20 @@ function applyRepeatRules(text, prevTexts, settings) {
 
     const defaultTag = (settings.repeatTag || 'repeat').trim();
     let result = text;
+    const allUsedTags = new Set(['repeat', defaultTag]);
 
     for (const rule of settings.repeatRules) {
         const findStr = (rule?.find ?? '').trim();
         if (!findStr) continue;
 
-        const minCount = Number.isInteger(Number(rule?.minCount)) && Number(rule.minCount) > 0
-            ? Number(rule.minCount)
-            : 2;
-        const rounds = Number.isInteger(Number(rule?.rounds)) && Number(rule.rounds) > 0
-            ? Number(rule.rounds)
-            : 0;
+        const tiers = Array.isArray(rule?.tiers) && rule.tiers.length > 0
+            ? rule.tiers
+            : [{ minCount: rule?.minCount ?? 2, rounds: rule?.rounds ?? 0 }];
+
         const mode = rule?.mode === 'merged' ? 'merged' : 'individual';
         const replaceTpl = buildReplaceTemplate(rule?.tag, defaultTag);
-
-        // 每条规则按自身设定的前文轮数 rounds 截取历史切片（0 为仅本回合，不截取任何前文）
-        const rulePrevTexts = rounds > 0 && Array.isArray(prevTexts) ? prevTexts.slice(-rounds) : [];
+        const cleanTag = extractTagName(replaceTpl) || defaultTag;
+        if (cleanTag) allUsedTags.add(cleanTag);
 
         let re;
         try {
@@ -865,26 +957,36 @@ function applyRepeatRules(text, prevTexts, settings) {
         if (mode === 'merged') {
             // ==================== 模式 A: 整条合并计数 (适合句式/模式) ====================
             const currentMatchCount = countRegexMatches(re, text);
-            let totalCount = currentMatchCount;
+            if (currentMatchCount === 0) continue;
 
-            if (rulePrevTexts.length > 0) {
-                for (const pText of rulePrevTexts) {
-                    totalCount += countRegexMatches(re, pText);
+            let satisfied = false;
+            for (const tier of tiers) {
+                const minCount = Number.isInteger(Number(tier?.minCount)) && Number(tier.minCount) > 0
+                    ? Number(tier.minCount)
+                    : 2;
+                const rounds = Number.isInteger(Number(tier?.rounds)) && Number(tier.rounds) >= 0
+                    ? Number(tier.rounds)
+                    : 0;
+                let totalCount = currentMatchCount;
+                if (rounds > 0 && Array.isArray(prevTexts)) {
+                    const rulePrevTexts = prevTexts.slice(-rounds);
+                    for (const pText of rulePrevTexts) {
+                        totalCount += countRegexMatches(re, pText);
+                    }
+                }
+                if (totalCount >= minCount) {
+                    satisfied = true;
+                    break;
                 }
             }
 
-            // 若整条正则总命中次数 >= minCount，并且在本回合中有命中，将本回合命中的文本打上包裹标签
-            if (totalCount >= minCount && currentMatchCount > 0) {
+            // 若满足任意阶梯阈值，将本回合命中的文本打上包裹标签（带防嵌套防护）
+            if (satisfied) {
                 try {
                     let flags = re.flags;
                     if (!flags.includes('g')) flags += 'g';
                     const runRe = new RegExp(re.source, flags);
-                    result = result.replace(runRe, (match, p1) => {
-                        if (replaceTpl.includes('$1') && p1 !== undefined) {
-                            return replaceTpl.replace(/\$1/g, p1);
-                        }
-                        return replaceTpl.replace(/\$(?:&|1)/g, match);
-                    });
+                    result = replaceSafely(result, runRe, replaceTpl, cleanTag);
                 } catch (e) {
                     console.warn(`${LOG} 句式高频合并打标执行失败 [${findStr}]:`, e);
                 }
@@ -898,27 +1000,40 @@ function applyRepeatRules(text, prevTexts, settings) {
             if (currentMatches.length === 0) continue;
 
             // 统计本回合中匹配到的每个具体词汇的出现次数
-            const wordCounts = new Map();
+            const wordCurCounts = new Map();
             for (const w of currentMatches) {
-                wordCounts.set(w, (wordCounts.get(w) || 0) + 1);
+                wordCurCounts.set(w, (wordCurCounts.get(w) || 0) + 1);
             }
 
-            // 统计该规则对应前文历史中这些词汇的出现次数
-            if (rulePrevTexts.length > 0) {
-                for (const pText of rulePrevTexts) {
-                    const histMatches = pText.match(new RegExp(re.source, flags)) || [];
-                    for (const w of histMatches) {
-                        if (wordCounts.has(w)) {
-                            wordCounts.set(w, wordCounts.get(w) + 1);
+            const maxRounds = Math.max(0, ...tiers.map((t) => Number(t?.rounds) || 0));
+            const histTexts = maxRounds > 0 && Array.isArray(prevTexts) ? prevTexts.slice(-maxRounds) : [];
+
+            // 筛选出满足任一阶梯条件的具体词汇
+            const qualifiedWords = [];
+            for (const [w, curCnt] of wordCurCounts.entries()) {
+                let wordSatisfied = false;
+                for (const tier of tiers) {
+                    const minCount = Number.isInteger(Number(tier?.minCount)) && Number(tier.minCount) > 0
+                        ? Number(tier.minCount)
+                        : 2;
+                    const rounds = Number.isInteger(Number(tier?.rounds)) && Number(tier.rounds) >= 0
+                        ? Number(tier.rounds)
+                        : 0;
+                    let totalCount = curCnt;
+                    if (rounds > 0 && histTexts.length > 0) {
+                        const tierSlice = histTexts.slice(-rounds);
+                        const wRe = new RegExp(escapeRegex(w), flags);
+                        for (const pText of tierSlice) {
+                            const hm = pText.match(wRe);
+                            if (hm) totalCount += hm.length;
                         }
                     }
+                    if (totalCount >= minCount) {
+                        wordSatisfied = true;
+                        break;
+                    }
                 }
-            }
-
-            // 筛选出总频次 >= minCount 的具体词汇
-            const qualifiedWords = [];
-            for (const [w, cnt] of wordCounts.entries()) {
-                if (cnt >= minCount) {
+                if (wordSatisfied) {
                     qualifiedWords.push(w);
                 }
             }
@@ -929,15 +1044,18 @@ function applyRepeatRules(text, prevTexts, settings) {
                 for (const w of qualifiedWords) {
                     try {
                         const wordRe = new RegExp(escapeRegex(w), 'gu');
-                        result = result.replace(wordRe, (match) => {
-                            return replaceTpl.replace(/\$(?:&|1)/g, match);
-                        });
+                        result = replaceSafely(result, wordRe, replaceTpl, cleanTag);
                     } catch (e) {
                         console.warn(`${LOG} 独立词汇高频打标失败 [${w}]:`, e);
                     }
                 }
             }
         }
+    }
+
+    // 后置同名标签折叠收敛（严格仅折叠同名重复标签，如 <repeat><repeat> -> <repeat>）
+    for (const t of allUsedTags) {
+        result = collapseIdenticalTags(result, t);
     }
 
     return result;
@@ -1014,17 +1132,7 @@ async function declicheMessageInner(messageId) {
         ? Number(settings.prevMesRounds)
         : 0;
 
-    let maxRepeatRounds = 0;
-    if (settings.repeatEnabled && Array.isArray(settings.repeatRules)) {
-        for (const rule of settings.repeatRules) {
-            const rRounds = Number.isInteger(Number(rule?.rounds)) && Number(rule.rounds) > 0
-                ? Number(rule.rounds)
-                : 0;
-            if (rRounds > maxRepeatRounds) {
-                maxRepeatRounds = rRounds;
-            }
-        }
-    }
+    const maxRepeatRounds = getMaxRepeatRounds(settings);
 
     const neededRounds = Math.max(prevMesRounds, maxRepeatRounds);
     const allPrevTexts = neededRounds > 0 ? getPreviousAiMessages(chat, messageId, neededRounds, settings) : [];
@@ -1515,17 +1623,7 @@ function checkSmartTrigger(messageId, settings, chat) {
         ? Number(settings.prevMesRounds)
         : 0;
 
-    let maxRepeatRounds = 0;
-    if (settings.repeatEnabled && Array.isArray(settings.repeatRules)) {
-        for (const rule of settings.repeatRules) {
-            const rRounds = Number.isInteger(Number(rule?.rounds)) && Number(rule.rounds) > 0
-                ? Number(rule.rounds)
-                : 0;
-            if (rRounds > maxRepeatRounds) {
-                maxRepeatRounds = rRounds;
-            }
-        }
-    }
+    const maxRepeatRounds = getMaxRepeatRounds(settings);
 
     const neededRounds = Math.max(prevMesRounds, maxRepeatRounds);
     const allPrevTexts = neededRounds > 0 ? getPreviousAiMessages(chat, messageId, neededRounds, settings) : [];
@@ -2159,6 +2257,51 @@ function bindRegexEvents() {
 // 设置 UI — 待优化正文高频词/重复词检测
 // ===========================================================================
 
+function renderRuleTiers($item, rule) {
+    const $tiersList = $item.find('.dc-repeat-tiers-list');
+    $tiersList.empty();
+    if (!Array.isArray(rule.tiers) || rule.tiers.length === 0) {
+        rule.tiers = [{ minCount: rule.minCount ?? 2, rounds: rule.rounds ?? 0 }];
+    }
+    const totalTiers = rule.tiers.length;
+    rule.tiers.forEach((tier, tIdx) => {
+        const roundsVal = tier.rounds ?? 0;
+        const minVal = tier.minCount ?? 2;
+        const $tierRow = $(`
+            <div class="dc-repeat-tier-row" data-tier-index="${tIdx}">
+                <span class="dc-repeat-tier-badge">阶梯 #${tIdx + 1}</span>
+                <div class="dc-field dc-field-sm">
+                    <label>频次阈值 m</label>
+                    <input type="number" class="text_pole dc-repeat-min-count" min="1" max="100" step="1" value="${minVal}" title="频次 >= m 时触发包裹">
+                </div>
+                <div class="dc-field dc-field-sm">
+                    <label>前文轮数 n</label>
+                    <input type="number" class="text_pole dc-repeat-rounds" min="0" max="20" step="1" value="${roundsVal}" title="0 为仅限本回合，1~20 为回溯前 n 轮 AI 回复叠加统计">
+                </div>
+                <div class="dc-mini-btn dc-del-repeat-tier ${totalTiers <= 1 ? 'dc-disabled' : ''}" title="${totalTiers <= 1 ? '至少保留一个阶梯' : '删除此阶梯'}">
+                    <i class="fa-solid fa-xmark"></i>
+                </div>
+            </div>
+        `);
+        $tiersList.append($tierRow);
+    });
+}
+
+function formatRulePreview(rule) {
+    const findShort = (rule?.find ?? '').trim().replace(/\s+/g, ' ');
+    const modeText = rule?.mode === 'merged' ? '合并' : '独立';
+    const tiers = Array.isArray(rule?.tiers) && rule.tiers.length > 0
+        ? rule.tiers
+        : [{ minCount: rule?.minCount ?? 2, rounds: rule?.rounds ?? 0 }];
+    const tierDescs = tiers.map((t) => {
+        const m = t?.minCount ?? 2;
+        const r = t?.rounds ?? 0;
+        return `>=${m}次/${r ? r + '轮' : '本回合'}`;
+    });
+    const tiersText = tierDescs.join(' 或 ');
+    return findShort ? `${findShort} (${tiersText}, ${modeText})` : '(空规则)';
+}
+
 function renderRepeatRules() {
     const settings = getSettings();
     const $list = $('#decliche_repeat_list');
@@ -2178,15 +2321,12 @@ function renderRepeatRules() {
         $item.attr('data-index', index);
         $item.find('.dc-repeat-name').text(`规则 #${index + 1}`);
         $item.find('.dc-repeat-find').val(rule.find ?? '');
-        $item.find('.dc-repeat-min-count').val(rule.minCount ?? 2);
-        $item.find('.dc-repeat-rounds').val(rule.rounds ?? 0);
         $item.find('.dc-repeat-mode').val(rule.mode ?? 'individual');
+        $item.find('.dc-repeat-custom-tag').val(rule.tag ?? '');
 
-        const findShort = (rule.find ?? '').trim().replace(/\s+/g, ' ');
-        const modeText = rule.mode === 'merged' ? '合并' : '独立';
-        const roundsText = rule.rounds ? `${rule.rounds}轮` : '本回合';
-        const preview = findShort ? `${findShort} (>=${rule.minCount ?? 2}次, ${roundsText}, ${modeText})` : '(空规则)';
-        $item.find('.dc-repeat-preview').text(`: ${preview}`);
+        renderRuleTiers($item, rule);
+
+        $item.find('.dc-repeat-preview').text(`: ${formatRulePreview(rule)}`);
 
         // 边界控制按钮禁用态
         if (index === 0) {
@@ -2283,11 +2423,7 @@ function bindRepeatEvents() {
     function updateItemPreview($item, index) {
         const rule = settings.repeatRules[index];
         if (!rule) return;
-        const findShort = (rule.find ?? '').trim().replace(/\s+/g, ' ');
-        const modeText = rule.mode === 'merged' ? '合并' : '独立';
-        const roundsText = rule.rounds ? `${rule.rounds}轮` : '本回合';
-        const preview = findShort ? `${findShort} (>=${rule.minCount ?? 2}次, ${roundsText}, ${modeText})` : '(空规则)';
-        $item.find('.dc-repeat-preview').text(`: ${preview}`);
+        $item.find('.dc-repeat-preview').text(`: ${formatRulePreview(rule)}`);
     }
 
     // 查找正则/多词输入
@@ -2301,25 +2437,85 @@ function bindRepeatEvents() {
         }
     });
 
-    // 频次阈值输入
-    $list.on('input', '.dc-repeat-min-count', function () {
+    // 自定义标签输入
+    $list.on('input', '.dc-repeat-custom-tag', function () {
         const $item = $(this).closest('.dc-repeat-item');
         const index = Number($item.attr('data-index'));
         if (settings.repeatRules[index]) {
+            settings.repeatRules[index].tag = String($(this).val());
+            saveSettingsDebounced();
+        }
+    });
+
+    // 频次阈值输入（更新当前阶梯）
+    $list.on('input', '.dc-repeat-min-count', function () {
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        const tierIdx = Number($(this).closest('.dc-repeat-tier-row').attr('data-tier-index'));
+        const rule = settings.repeatRules[index];
+        if (rule) {
+            if (!Array.isArray(rule.tiers)) rule.tiers = [{ minCount: rule.minCount ?? 2, rounds: rule.rounds ?? 0 }];
             const val = parseInt($(this).val(), 10);
-            settings.repeatRules[index].minCount = Number.isInteger(val) && val > 0 ? val : 2;
+            const sanitized = Number.isInteger(val) && val > 0 ? val : 2;
+            if (rule.tiers[tierIdx]) {
+                rule.tiers[tierIdx].minCount = sanitized;
+            }
+            if (tierIdx === 0) rule.minCount = sanitized;
             updateItemPreview($item, index);
             saveSettingsDebounced();
         }
     });
 
-    // 前文轮数输入（0 为仅本回合，1~20 为回溯轮数）
+    // 前文轮数输入（更新当前阶梯）
     $list.on('input', '.dc-repeat-rounds', function () {
         const $item = $(this).closest('.dc-repeat-item');
         const index = Number($item.attr('data-index'));
-        if (settings.repeatRules[index]) {
+        const tierIdx = Number($(this).closest('.dc-repeat-tier-row').attr('data-tier-index'));
+        const rule = settings.repeatRules[index];
+        if (rule) {
+            if (!Array.isArray(rule.tiers)) rule.tiers = [{ minCount: rule.minCount ?? 2, rounds: rule.rounds ?? 0 }];
             const val = parseInt($(this).val(), 10);
-            settings.repeatRules[index].rounds = Number.isInteger(val) && val >= 0 ? val : 0;
+            const sanitized = Number.isInteger(val) && val >= 0 ? val : 0;
+            if (rule.tiers[tierIdx]) {
+                rule.tiers[tierIdx].rounds = sanitized;
+            }
+            if (tierIdx === 0) rule.rounds = sanitized;
+            updateItemPreview($item, index);
+            saveSettingsDebounced();
+        }
+    });
+
+    // 添加阶梯条件
+    $list.on('click', '.dc-add-repeat-tier', function (e) {
+        e.stopPropagation();
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        const rule = settings.repeatRules[index];
+        if (rule) {
+            if (!Array.isArray(rule.tiers)) rule.tiers = [{ minCount: rule.minCount ?? 2, rounds: rule.rounds ?? 0 }];
+            const lastTier = rule.tiers[rule.tiers.length - 1];
+            const nextMin = (lastTier?.minCount ?? 2) + 1;
+            const nextRounds = (lastTier?.rounds ?? 0) === 0 ? 2 : (lastTier?.rounds ?? 2) + 1;
+            rule.tiers.push({ minCount: nextMin, rounds: nextRounds });
+            renderRuleTiers($item, rule);
+            updateItemPreview($item, index);
+            saveSettingsDebounced();
+        }
+    });
+
+    // 删除阶梯条件
+    $list.on('click', '.dc-del-repeat-tier', function (e) {
+        e.stopPropagation();
+        if ($(this).hasClass('dc-disabled')) return;
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        const tierIdx = Number($(this).closest('.dc-repeat-tier-row').attr('data-tier-index'));
+        const rule = settings.repeatRules[index];
+        if (rule && Array.isArray(rule.tiers) && rule.tiers.length > 1) {
+            rule.tiers.splice(tierIdx, 1);
+            rule.minCount = rule.tiers[0].minCount;
+            rule.rounds = rule.tiers[0].rounds;
+            renderRuleTiers($item, rule);
             updateItemPreview($item, index);
             saveSettingsDebounced();
         }
@@ -2341,7 +2537,14 @@ function bindRepeatEvents() {
         e.stopPropagation();
         const index = Number($(this).closest('.dc-repeat-item').attr('data-index'));
         if (settings.repeatRules.length <= 1) {
-            settings.repeatRules = [{ find: '', minCount: 2, rounds: 0, mode: 'individual', tag: '' }];
+            settings.repeatRules = [{
+                find: '',
+                tiers: [{ minCount: 2, rounds: 0 }],
+                minCount: 2,
+                rounds: 0,
+                mode: 'individual',
+                tag: ''
+            }];
             renderRepeatRules();
             saveSettingsDebounced();
             return;
@@ -2385,9 +2588,22 @@ function bindRepeatEvents() {
     // 新增规则
     $('#decliche_add_repeat').on('click', function () {
         if (!Array.isArray(settings.repeatRules)) settings.repeatRules = [];
-        settings.repeatRules.push({ find: '', minCount: 2, rounds: 0, mode: 'individual', tag: '' });
+        settings.repeatRules.push({
+            find: '',
+            tiers: [{ minCount: 2, rounds: 0 }],
+            minCount: 2,
+            rounds: 0,
+            mode: 'individual',
+            tag: ''
+        });
         saveSettingsDebounced();
         renderRepeatRules();
+        // 自动滚动到新规则
+        const $list = $('#decliche_repeat_list');
+        const $lastItem = $list.children('.dc-repeat-item').last();
+        if ($lastItem.length) {
+            $lastItem[0].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
     });
 }
 

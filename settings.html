@@ -481,15 +481,14 @@
                 <label>查找正则 / 词汇组合 <small>(支持 /pattern/flags 或 词1|词2)</small></label>
                 <textarea class="text_pole dc-repeat-find" rows="2" placeholder="例如：温热|发颤|紧绷 或 不是[^\s，。！？]+而是[^\s，。！？]+"></textarea>
             </div>
+            <div class="dc-field">
+                <label>触发阶梯条件 <small>(OR 关系，满足任一阶梯即命中打标)</small></label>
+                <div class="dc-repeat-tiers-list"></div>
+                <div class="dc-btn dc-btn-ghost dc-btn-sm dc-add-repeat-tier" style="margin-top: 4px;">
+                    <i class="fa-solid fa-plus"></i> 添加阶梯条件
+                </div>
+            </div>
             <div class="dc-row dc-repeat-params">
-                <div class="dc-field dc-field-sm">
-                    <label>频次阈值 m</label>
-                    <input type="number" class="text_pole dc-repeat-min-count" min="1" max="100" step="1" value="2" title="频次 >= m 时触发包裹">
-                </div>
-                <div class="dc-field dc-field-sm">
-                    <label>前文轮数 n</label>
-                    <input type="number" class="text_pole dc-repeat-rounds" min="0" max="20" step="1" value="0" title="0 为仅限本回合，1~20 为回溯前 n 轮 AI 回复叠加统计">
-                </div>
                 <div class="dc-field dc-grow">
                     <label>计数方式</label>
                     <select class="text_pole dc-repeat-mode">
@@ -497,10 +496,11 @@
                         <option value="merged">整条合并计数 (句式/模式)</option>
                     </select>
                 </div>
+                <div class="dc-field dc-grow">
+                    <label>自定义包裹标签 <small>(留空默认 repeat)</small></label>
+                    <input type="text" class="text_pole dc-repeat-custom-tag" placeholder="例如：repeat 或 <repeat>$&</repeat>">
+                </div>
             </div>
-        </div>
-        <div class="dc-mini-btn dc-del-repeat" title="删除">
-            <i class="fa-solid fa-xmark"></i>
         </div>
     </div>
 </template>
