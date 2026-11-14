@@ -427,11 +427,77 @@ function downloadJson(filename, obj) {
 // 编辑块解析与本地应用（核心：纯字符串处理，绝不重写全文）
 // ===========================================================================
 
+// 查找文本中按“就近闭合（中间有闭合先配对，两端再配对）”规则配对的区间。
+// 原理：扫描所有开始/结束标记，遇到开始入栈，遇到结束与栈顶（前方最近的未闭合开始标记）配对出栈；
+// 最终按区间合并保留最外层已闭合区间（互不重叠），既能完整剥离多层嵌套标签，又不会吞掉两个并列标签块之间的正文，且自动忽略未闭合的杂散开/闭标签。
+function findPairedSpans(text, openSource, closeSource, flags = 'gi') {
+    if (!text || typeof text !== 'string') return [];
+    const sameDelim = openSource === closeSource;
+    const tokenRe = new RegExp(sameDelim ? `(${openSource})` : `(${openSource})|(${closeSource})`, flags);
+    const stack = [];
+    const matched = [];
+    let m;
+    while ((m = tokenRe.exec(text)) !== null) {
+        if (m[0].length === 0) {
+            tokenRe.lastIndex++;
+            continue;
+        }
+        if (sameDelim) {
+            if (stack.length === 0) {
+                stack.push({ start: m.index, innerStart: m.index + m[0].length });
+            } else {
+                const open = stack.pop();
+                matched.push({
+                    start: open.start,
+                    innerStart: open.innerStart,
+                    innerEnd: m.index,
+                    end: m.index + m[0].length,
+                });
+            }
+        } else if (m[1] !== undefined) {
+            stack.push({ start: m.index, innerStart: m.index + m[0].length });
+        } else if (m[2] !== undefined && stack.length > 0) {
+            const open = stack.pop();
+            matched.push({
+                start: open.start,
+                innerStart: open.innerStart,
+                innerEnd: m.index,
+                end: m.index + m[0].length,
+            });
+        }
+    }
+    if (matched.length === 0) return [];
+    matched.sort((a, b) => a.start - b.start || b.end - a.end);
+    const topLevel = [];
+    let maxEnd = -1;
+    for (const span of matched) {
+        if (span.start >= maxEnd) {
+            topLevel.push(span);
+            maxEnd = span.end;
+        }
+    }
+    return topLevel;
+}
+
+function removePairedSpans(text, openSource, closeSource, flags = 'gi') {
+    const spans = findPairedSpans(text, openSource, closeSource, flags);
+    if (spans.length === 0) return text;
+    let out = '';
+    let last = 0;
+    for (const s of spans) {
+        out += text.slice(last, s.start);
+        last = s.end;
+    }
+    out += text.slice(last);
+    return out;
+}
+
 // 从模型输出中抽取 <think> 思考内容（仅用于展示，不参与替换）。
 function extractThink(response) {
     if (!response || typeof response !== 'string') return '';
-    const m = response.match(/<think>([\s\S]*?)<\/think>/i);
-    return m ? m[1].trim() : '';
+    const spans = findPairedSpans(response, '<think(?=[\\s>])[^>]*>', '<\\/think>', 'gi');
+    if (spans.length === 0) return '';
+    return spans.map((s) => response.slice(s.innerStart, s.innerEnd).trim()).filter(Boolean).join('\n\n');
 }
 
 function parseEditBlocks(response) {
@@ -505,14 +571,14 @@ function stripInjectedTags(s, settings = null) {
     }
 }
 
-// 获取所有需要被穿透处理的排除块正则（支持设置中的 excludeTags、purgeRules，并兜底常规思考标签）
+// 获取所有需要被穿透处理的排除块配对规则（支持设置中的 excludeTags、purgeRules，并兜底常规思考标签）
 function getExcludedBlockRegexes(settings) {
     const patterns = [];
     if (settings?.excludeEnabled && settings?.excludeTags) {
         const tags = parseTagList(settings.excludeTags);
         for (const tag of tags) {
             const esc = escapeRegex(tag);
-            patterns.push(`<${esc}(?=[\\s>])[^>]*>[\\s\\S]*?<\\/${esc}>`);
+            patterns.push({ open: `<${esc}(?=[\\s>])[^>]*>`, close: `<\\/${esc}>`, flags: 'gi' });
         }
     }
     if (settings?.purgeEnabled && Array.isArray(settings?.purgeRules)) {
@@ -520,13 +586,13 @@ function getExcludedBlockRegexes(settings) {
             const start = (rule?.start ?? '').trim();
             const end = (rule?.end ?? '').trim();
             if (start && end) {
-                patterns.push(`${escapeRegex(start)}[\\s\\S]*?${escapeRegex(end)}`);
+                patterns.push({ open: escapeRegex(start), close: escapeRegex(end), flags: 'g' });
             }
         }
     }
     // 无论用户 excludeTags 是否写了 thinking，均加入兜底保障
-    patterns.push('<thinking(?=[\\s>])[^>]*>[\\s\\S]*?<\\/thinking>');
-    patterns.push('<think(?=[\\s>])[^>]*>[\\s\\S]*?<\\/think>');
+    patterns.push({ open: '<thinking(?=[\\s>])[^>]*>', close: '<\\/thinking>', flags: 'gi' });
+    patterns.push({ open: '<think(?=[\\s>])[^>]*>', close: '<\\/think>', flags: 'gi' });
     return patterns;
 }
 
@@ -535,26 +601,51 @@ function buildCleanMap(raw, tagPatterns) {
     if (!tagPatterns || tagPatterns.length === 0) {
         return { cleaned: raw, cleanToRaw: Array.from({ length: raw.length + 1 }, (_, i) => i), tagSpans: [] };
     }
-    const combinedRegex = new RegExp(tagPatterns.join('|'), 'gi');
+    const allSpans = [];
+    for (const pat of tagPatterns) {
+        if (pat && typeof pat === 'object' && pat.open && pat.close) {
+            const spans = findPairedSpans(raw, pat.open, pat.close, pat.flags || 'gi');
+            for (const s of spans) allSpans.push({ start: s.start, end: s.end });
+        } else if (typeof pat === 'string') {
+            const re = new RegExp(pat, 'gi');
+            let m;
+            while ((m = re.exec(raw)) !== null) {
+                if (m[0].length === 0) { re.lastIndex++; continue; }
+                allSpans.push({ start: m.index, end: m.index + m[0].length });
+            }
+        }
+    }
+    if (allSpans.length === 0) {
+        return { cleaned: raw, cleanToRaw: Array.from({ length: raw.length + 1 }, (_, i) => i), tagSpans: [] };
+    }
+    allSpans.sort((a, b) => a.start - b.start || b.end - a.end);
+    const mergedSpans = [];
+    let maxEnd = -1;
+    for (const s of allSpans) {
+        if (s.start >= maxEnd) {
+            mergedSpans.push(s);
+            maxEnd = s.end;
+        }
+    }
+
     let cleaned = '';
     const cleanToRaw = [];
     const tagSpans = [];
     let lastRawIdx = 0;
-    let match;
 
-    while ((match = combinedRegex.exec(raw)) !== null) {
-        const seg = raw.slice(lastRawIdx, match.index);
+    for (const span of mergedSpans) {
+        const seg = raw.slice(lastRawIdx, span.start);
         for (let i = 0; i < seg.length; i++) {
             cleanToRaw.push(lastRawIdx + i);
         }
         cleaned += seg;
         tagSpans.push({
-            start: match.index,
-            end: match.index + match[0].length,
+            start: span.start,
+            end: span.end,
             cleanPos: cleaned.length,
-            text: match[0],
+            text: raw.slice(span.start, span.end),
         });
-        lastRawIdx = match.index + match[0].length;
+        lastRawIdx = span.end;
     }
     const tail = raw.slice(lastRawIdx);
     for (let i = 0; i < tail.length; i++) {
@@ -722,11 +813,11 @@ function buildTextForModel(originalText, settings, prevTexts = [], isHistory = f
     let text = originalText;
 
     // 1) 排除模式（优先）：删除这些标签闭合块（含标签本身），其余保留。
+    // 使用基于栈的就近闭合配对，先消除内层已闭合标签对，再闭合外层两端，防止内部出现同名标签对时提前截断导致后半截思考过程残留。
     if (excludeTags.length > 0) {
         for (const tag of excludeTags) {
             const escTag = escapeRegex(tag);
-            const re = new RegExp(`<${escTag}(?=[\\s>])[^>]*>(?:(?!<${escTag}(?=[\\s>]))[\\s\\S])*?<\\/${escTag}>`, 'gi');
-            text = text.replace(re, '');
+            text = removePairedSpans(text, `<${escTag}(?=[\\s>])[^>]*>`, `<\\/${escTag}>`, 'gi');
         }
     }
 
@@ -735,17 +826,16 @@ function buildTextForModel(originalText, settings, prevTexts = [], isHistory = f
         const parts = [];
         for (const tag of extractTags) {
             const escTag = escapeRegex(tag);
-            const re = new RegExp(`<${escTag}(?=[\\s>])[^>]*>((?:(?!<${escTag}(?=[\\s>]))[\\s\\S])*?)<\\/${escTag}>`, 'gi');
-            let m;
-            while ((m = re.exec(text)) !== null) parts.push(m[1]);
+            const spans = findPairedSpans(text, `<${escTag}(?=[\\s>])[^>]*>`, `<\\/${escTag}>`, 'gi');
+            for (const s of spans) {
+                parts.push(text.slice(s.innerStart, s.innerEnd));
+            }
         }
         text = parts.join('\n\n');
     }
 
     // 3) 符号对净化（在排除/提取之后执行）：删除起止符号之间的内容（含符号本身），如 <!--注释-->。
     // 放在提取之后，确保被提取出的 <content> 内部的注释也能被清掉。
-    // 与标签同理，用负向先行 (?!start) 禁止匹配体内再出现起始符号，
-    // 等效于让每个结束符号绑定到它前面最近的起始符号（最小匹配，从后往前配对）。
     if (settings.purgeEnabled && Array.isArray(settings.purgeRules)) {
         for (const rule of settings.purgeRules) {
             const start = (rule?.start ?? '').trim();
@@ -754,8 +844,7 @@ function buildTextForModel(originalText, settings, prevTexts = [], isHistory = f
                 const escStart = escapeRegex(start);
                 const escEnd = escapeRegex(end);
                 try {
-                    const re = new RegExp(`${escStart}(?:(?!${escStart})[\\s\\S])*?${escEnd}`, 'g');
-                    text = text.replace(re, '');
+                    text = removePairedSpans(text, escStart, escEnd, 'g');
                 } catch (e) {
                     console.warn(`${LOG} 符号对净化正则构造失败，已跳过。`, e);
                 }
@@ -873,11 +962,15 @@ function isInsideTargetTag(fullText, offset, matchLen, targetTag) {
 }
 
 // 安全标签替换函数：防止在已有同名标签内嵌套、防止截断已有标签尖括号边界
-function replaceSafely(str, re, replaceTpl, targetTag) {
+function replaceSafely(str, re, replaceTpl, targetTag, filterFn) {
     if (!str || !re) return str;
     return str.replace(re, (match, ...args) => {
         // 如果匹配项包含 < 或 >，说明横跨了标签边界，避免切碎已有标签
         if (match.includes('<') || match.includes('>')) {
+            return match;
+        }
+        // 如果传入了过滤器且当前匹配项未通过，保留原样不打标
+        if (typeof filterFn === 'function' && !filterFn(match, args)) {
             return match;
         }
         const offset = args[args.length - 2];
@@ -954,11 +1047,16 @@ function applyRepeatRules(text, prevTexts, settings) {
         }
         if (!re) continue;
 
+        let flags = re.flags;
+        if (!flags.includes('g')) flags += 'g';
+        const runRe = new RegExp(re.source, flags);
+
+        // 当前待处理文本若连 1 次都没命中该正则，整条规则直接跳过
+        const curMatches = text.match(runRe);
+        if (!curMatches || curMatches.length === 0) continue;
+
         if (mode === 'merged') {
             // ==================== 模式 A: 整条合并计数 (适合句式/模式) ====================
-            const currentMatchCount = countRegexMatches(re, text);
-            if (currentMatchCount === 0) continue;
-
             let satisfied = false;
             for (const tier of tiers) {
                 const minCount = Number.isInteger(Number(tier?.minCount)) && Number(tier.minCount) > 0
@@ -967,25 +1065,21 @@ function applyRepeatRules(text, prevTexts, settings) {
                 const rounds = Number.isInteger(Number(tier?.rounds)) && Number(tier.rounds) >= 0
                     ? Number(tier.rounds)
                     : 0;
-                let totalCount = currentMatchCount;
-                if (rounds > 0 && Array.isArray(prevTexts)) {
-                    const rulePrevTexts = prevTexts.slice(-rounds);
-                    for (const pText of rulePrevTexts) {
-                        totalCount += countRegexMatches(re, pText);
-                    }
-                }
-                if (totalCount >= minCount) {
+
+                const scopeText = rounds > 0 && Array.isArray(prevTexts) && prevTexts.length > 0
+                    ? [...prevTexts.slice(-rounds), text].join('\n')
+                    : text;
+
+                const totalMatches = scopeText.match(runRe) || [];
+                if (totalMatches.length >= minCount) {
                     satisfied = true;
                     break;
                 }
             }
 
-            // 若满足任意阶梯阈值，将本回合命中的文本打上包裹标签（带防嵌套防护）
+            // 若满足任意阶梯阈值，基于原正则在当前文本命中位置打标
             if (satisfied) {
                 try {
-                    let flags = re.flags;
-                    if (!flags.includes('g')) flags += 'g';
-                    const runRe = new RegExp(re.source, flags);
                     result = replaceSafely(result, runRe, replaceTpl, cleanTag);
                 } catch (e) {
                     console.warn(`${LOG} 句式高频合并打标执行失败 [${findStr}]:`, e);
@@ -993,61 +1087,40 @@ function applyRepeatRules(text, prevTexts, settings) {
             }
         } else {
             // ==================== 模式 B: 按词独立计数 (适合 词1|词2|词3 批量词汇) ====================
-            let flags = re.flags;
-            if (!flags.includes('g')) flags += 'g';
-            const runRe = new RegExp(re.source, flags);
-            const currentMatches = text.match(runRe) || [];
-            if (currentMatches.length === 0) continue;
+            const curWordSet = new Set(curMatches);
+            const qualifiedSet = new Set();
 
-            // 统计本回合中匹配到的每个具体词汇的出现次数
-            const wordCurCounts = new Map();
-            for (const w of currentMatches) {
-                wordCurCounts.set(w, (wordCurCounts.get(w) || 0) + 1);
-            }
+            for (const tier of tiers) {
+                const minCount = Number.isInteger(Number(tier?.minCount)) && Number(tier.minCount) > 0
+                    ? Number(tier.minCount)
+                    : 2;
+                const rounds = Number.isInteger(Number(tier?.rounds)) && Number(tier.rounds) >= 0
+                    ? Number(tier.rounds)
+                    : 0;
 
-            const maxRounds = Math.max(0, ...tiers.map((t) => Number(t?.rounds) || 0));
-            const histTexts = maxRounds > 0 && Array.isArray(prevTexts) ? prevTexts.slice(-maxRounds) : [];
+                const scopeText = rounds > 0 && Array.isArray(prevTexts) && prevTexts.length > 0
+                    ? [...prevTexts.slice(-rounds), text].join('\n')
+                    : text;
 
-            // 筛选出满足任一阶梯条件的具体词汇
-            const qualifiedWords = [];
-            for (const [w, curCnt] of wordCurCounts.entries()) {
-                let wordSatisfied = false;
-                for (const tier of tiers) {
-                    const minCount = Number.isInteger(Number(tier?.minCount)) && Number(tier.minCount) > 0
-                        ? Number(tier.minCount)
-                        : 2;
-                    const rounds = Number.isInteger(Number(tier?.rounds)) && Number(tier.rounds) >= 0
-                        ? Number(tier.rounds)
-                        : 0;
-                    let totalCount = curCnt;
-                    if (rounds > 0 && histTexts.length > 0) {
-                        const tierSlice = histTexts.slice(-rounds);
-                        const wRe = new RegExp(escapeRegex(w), flags);
-                        for (const pText of tierSlice) {
-                            const hm = pText.match(wRe);
-                            if (hm) totalCount += hm.length;
-                        }
-                    }
-                    if (totalCount >= minCount) {
-                        wordSatisfied = true;
-                        break;
-                    }
+                const scopeMatches = scopeText.match(runRe) || [];
+                const countMap = new Map();
+                for (const m of scopeMatches) {
+                    countMap.set(m, (countMap.get(m) || 0) + 1);
                 }
-                if (wordSatisfied) {
-                    qualifiedWords.push(w);
+
+                for (const w of curWordSet) {
+                    if ((countMap.get(w) || 0) >= minCount) {
+                        qualifiedSet.add(w);
+                    }
                 }
             }
 
-            // 按词长降序排列后依次打标，避免短词干扰长词
-            if (qualifiedWords.length > 0) {
-                qualifiedWords.sort((a, b) => b.length - a.length);
-                for (const w of qualifiedWords) {
-                    try {
-                        const wordRe = new RegExp(escapeRegex(w), 'gu');
-                        result = replaceSafely(result, wordRe, replaceTpl, cleanTag);
-                    } catch (e) {
-                        console.warn(`${LOG} 独立词汇高频打标失败 [${w}]:`, e);
-                    }
+            // 严格基于原正则 runRe 定点打标，仅替换超标集合里的具体匹配项
+            if (qualifiedSet.size > 0) {
+                try {
+                    result = replaceSafely(result, runRe, replaceTpl, cleanTag, (match) => qualifiedSet.has(match));
+                } catch (e) {
+                    console.warn(`${LOG} 独立词汇高频打标失败 [${findStr}]:`, e);
                 }
             }
         }
