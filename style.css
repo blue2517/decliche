@@ -8,7 +8,7 @@
     --dc-bg-soft: rgba(255, 255, 255, 0.04);
 }
 
-#decliche_settings .inline-drawer-content {
+#decliche_settings .dc-drawer-inner {
     display: flex;
     flex-direction: column;
     gap: var(--dc-gap);

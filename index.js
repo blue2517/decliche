@@ -1829,10 +1829,159 @@ function updateCardBadges() {
     $('.dc-prompt-count-badge').text(`${promptCount} 条消息`);
 }
 
-// 条目折叠状态记忆（用 WeakSet 关联规则对象，数组重排时不丢失状态且不污染持久化配置）
-const collapsedPrompts = new WeakSet();
-const collapsedRegexRules = new WeakSet();
-const collapsedRepeatRules = new WeakSet();
+// UI 展开/折叠与 Tab 状态持久化（存储在 localStorage，不污染扩展配置导出）
+const UI_STATE_STORAGE_KEY = 'decliche_ui_state_v1';
+const VALID_TABS = ['general', 'connection', 'prompts'];
+
+function createDefaultUIState() {
+    return {
+        drawerOpen: false,
+        activeTab: 'general',
+        cards: {},
+        expandedItems: { prompts: [], regex: [], repeat: [] },
+    };
+}
+
+let uiState = createDefaultUIState();
+let isRestoringDrawer = false;
+
+// 条目展开状态记忆（默认全部折叠；用 WeakSet 关联规则对象，重排时不丢失状态）
+let expandedPrompts = new WeakSet();
+let expandedRegexRules = new WeakSet();
+let expandedRepeatRules = new WeakSet();
+
+function getUIItemBinding(kind) {
+    const settings = getSettings();
+    if (kind === 'prompts') return { list: settings.prompts, set: expandedPrompts };
+    if (kind === 'regex') return { list: settings.regexRules, set: expandedRegexRules };
+    if (kind === 'repeat') return { list: settings.repeatRules, set: expandedRepeatRules };
+    return null;
+}
+
+function hydrateExpandedItemSets() {
+    expandedPrompts = new WeakSet();
+    expandedRegexRules = new WeakSet();
+    expandedRepeatRules = new WeakSet();
+    for (const kind of ['prompts', 'regex', 'repeat']) {
+        const binding = getUIItemBinding(kind);
+        const indices = uiState.expandedItems?.[kind];
+        if (!binding || !Array.isArray(binding.list) || !Array.isArray(indices)) continue;
+        for (const idx of indices) {
+            if (Number.isInteger(idx) && idx >= 0 && idx < binding.list.length && binding.list[idx]) {
+                binding.set.add(binding.list[idx]);
+            }
+        }
+    }
+}
+
+function loadUIState() {
+    uiState = createDefaultUIState();
+    try {
+        const raw = localStorage.getItem(UI_STATE_STORAGE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') {
+                uiState.drawerOpen = Boolean(parsed.drawerOpen);
+                uiState.activeTab = VALID_TABS.includes(parsed.activeTab) ? parsed.activeTab : 'general';
+                if (parsed.cards && typeof parsed.cards === 'object' && !Array.isArray(parsed.cards)) {
+                    for (const [cardId, isOpen] of Object.entries(parsed.cards)) {
+                        uiState.cards[cardId] = Boolean(isOpen);
+                    }
+                }
+                if (parsed.expandedItems && typeof parsed.expandedItems === 'object') {
+                    for (const kind of ['prompts', 'regex', 'repeat']) {
+                        const arr = parsed.expandedItems[kind];
+                        if (Array.isArray(arr)) {
+                            uiState.expandedItems[kind] = arr.filter((n) => Number.isInteger(n) && n >= 0);
+                        }
+                    }
+                }
+            }
+        }
+    } catch (error) {
+        console.warn(`${LOG} 读取 UI 状态失败，回退默认折叠状态。`, error);
+        uiState = createDefaultUIState();
+    }
+    hydrateExpandedItemSets();
+}
+
+function saveUIState() {
+    try {
+        localStorage.setItem(UI_STATE_STORAGE_KEY, JSON.stringify(uiState));
+    } catch (error) {
+        console.warn(`${LOG} 保存 UI 状态失败。`, error);
+    }
+}
+
+function collectExpandedIndices(kind) {
+    const binding = getUIItemBinding(kind);
+    if (!binding || !Array.isArray(binding.list)) return [];
+    const indices = [];
+    binding.list.forEach((item, idx) => {
+        if (item && binding.set.has(item)) {
+            indices.push(idx);
+        }
+    });
+    return indices;
+}
+
+function syncExpandedItemsToStorage(kind) {
+    if (!uiState.expandedItems || typeof uiState.expandedItems !== 'object') {
+        uiState.expandedItems = { prompts: [], regex: [], repeat: [] };
+    }
+    uiState.expandedItems[kind] = collectExpandedIndices(kind);
+    saveUIState();
+}
+
+function syncAllExpandedItemsToStorage() {
+    uiState.expandedItems = {
+        prompts: collectExpandedIndices('prompts'),
+        regex: collectExpandedIndices('regex'),
+        repeat: collectExpandedIndices('repeat'),
+    };
+    saveUIState();
+}
+
+function setActiveTab(tab, persist = false) {
+    const targetTab = VALID_TABS.includes(tab) ? tab : 'general';
+    $('#decliche_settings .dc-tab').removeClass('active');
+    $(`#decliche_settings .dc-tab[data-tab="${targetTab}"]`).addClass('active');
+    $('#decliche_settings .dc-tab-panel').removeClass('active');
+    $(`#decliche_settings .dc-tab-panel[data-panel="${targetTab}"]`).addClass('active');
+    if (persist) {
+        uiState.activeTab = targetTab;
+        saveUIState();
+    }
+}
+
+function applyUIState() {
+    setActiveTab(uiState.activeTab, false);
+
+    $('#decliche_settings .dc-collapsible-card').each(function () {
+        const cardId = $(this).attr('data-card-id');
+        if (!cardId) return;
+        $(this).toggleClass('dc-card-collapsed', uiState.cards[cardId] !== true);
+    });
+
+    if (uiState.drawerOpen === true) {
+        const $drawer = $('#decliche_settings > .inline-drawer');
+        const $toggle = $drawer.children('.inline-drawer-toggle');
+        const $icon = $toggle.find('.inline-drawer-icon');
+        const $content = $drawer.children('.inline-drawer-content');
+        if ($icon.hasClass('down')) {
+            isRestoringDrawer = true;
+            try {
+                $toggle.trigger('click');
+                if ($icon.hasClass('down')) {
+                    $icon.removeClass('down fa-circle-chevron-down').addClass('up fa-circle-chevron-up');
+                    $content.show();
+                }
+            } finally {
+                isRestoringDrawer = false;
+            }
+        }
+    }
+}
 
 // ===========================================================================
 // 设置 UI — 提示词设计器
@@ -1869,8 +2018,8 @@ function renderPromptDesigner() {
             $item.find('.dc-move-down').addClass('dc-disabled').attr('title', '已在底部');
         }
 
-        // 维持折叠状态
-        if (collapsedPrompts.has(prompt)) {
+        // 维持折叠状态（默认折叠，仅展开记忆中的条目）
+        if (!expandedPrompts.has(prompt)) {
             $item.addClass('dc-item-collapsed');
         }
 
@@ -1914,6 +2063,7 @@ function initPromptSortable() {
             if (newPrompts.length === settings.prompts.length) {
                 settings.prompts = newPrompts;
                 saveSettingsDebounced();
+                syncExpandedItemsToStorage('prompts');
             }
             renderPromptDesigner();
         },
@@ -1932,8 +2082,9 @@ function bindPromptDesignerEvents() {
         const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
         const p = settings.prompts[index];
         if (p) {
-            if (isCollapsed) collapsedPrompts.add(p);
-            else collapsedPrompts.delete(p);
+            if (isCollapsed) expandedPrompts.delete(p);
+            else expandedPrompts.add(p);
+            syncExpandedItemsToStorage('prompts');
         }
     });
 
@@ -1944,8 +2095,9 @@ function bindPromptDesignerEvents() {
         const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
         const p = settings.prompts[index];
         if (p) {
-            if (isCollapsed) collapsedPrompts.add(p);
-            else collapsedPrompts.delete(p);
+            if (isCollapsed) expandedPrompts.delete(p);
+            else expandedPrompts.add(p);
+            syncExpandedItemsToStorage('prompts');
         }
     });
 
@@ -1957,9 +2109,10 @@ function bindPromptDesignerEvents() {
         $items.toggleClass('dc-item-collapsed', willCollapse);
         if (Array.isArray(settings.prompts)) {
             settings.prompts.forEach((p) => {
-                if (willCollapse) collapsedPrompts.add(p);
-                else collapsedPrompts.delete(p);
+                if (willCollapse) expandedPrompts.delete(p);
+                else expandedPrompts.add(p);
             });
+            syncExpandedItemsToStorage('prompts');
         }
     });
 
@@ -1997,6 +2150,7 @@ function bindPromptDesignerEvents() {
         }
         settings.prompts.splice(index, 1);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('prompts');
         renderPromptDesigner();
     });
 
@@ -2008,6 +2162,7 @@ function bindPromptDesignerEvents() {
         const [p] = settings.prompts.splice(index, 1);
         settings.prompts.unshift(p);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('prompts');
         renderPromptDesigner();
     });
 
@@ -2018,6 +2173,7 @@ function bindPromptDesignerEvents() {
         if (index <= 0 || !settings.prompts[index]) return;
         [settings.prompts[index - 1], settings.prompts[index]] = [settings.prompts[index], settings.prompts[index - 1]];
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('prompts');
         renderPromptDesigner();
     });
 
@@ -2028,13 +2184,17 @@ function bindPromptDesignerEvents() {
         if (index < 0 || index >= settings.prompts.length - 1 || !settings.prompts[index]) return;
         [settings.prompts[index + 1], settings.prompts[index]] = [settings.prompts[index], settings.prompts[index + 1]];
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('prompts');
         renderPromptDesigner();
     });
 
     // 添加
     $('#decliche_add_prompt').on('click', function () {
-        settings.prompts.push({ role: 'user', content: '' });
+        const newPrompt = { role: 'user', content: '' };
+        settings.prompts.push(newPrompt);
+        expandedPrompts.add(newPrompt);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('prompts');
         renderPromptDesigner();
     });
 
@@ -2042,6 +2202,7 @@ function bindPromptDesignerEvents() {
     $('#decliche_reset_prompts').on('click', function () {
         settings.prompts = structuredClone(DEFAULT_PROMPTS);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('prompts');
         renderPromptDesigner();
         toastr.info('已恢复默认提示词。', LOG);
     });
@@ -2156,8 +2317,8 @@ function renderRegexRules() {
             $item.find('.dc-move-down-regex').addClass('dc-disabled').attr('title', '已在底部');
         }
 
-        // 维持折叠状态
-        if (collapsedRegexRules.has(rule)) {
+        // 维持折叠状态（默认折叠，仅展开记忆中的条目）
+        if (!expandedRegexRules.has(rule)) {
             $item.addClass('dc-item-collapsed');
         }
 
@@ -2191,6 +2352,7 @@ function initRegexSortable() {
             if (newRules.length === settings.regexRules.length) {
                 settings.regexRules = newRules;
                 saveSettingsDebounced();
+                syncExpandedItemsToStorage('regex');
             }
             renderRegexRules();
         },
@@ -2209,8 +2371,9 @@ function bindRegexEvents() {
         const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
         const rule = settings.regexRules[index];
         if (rule) {
-            if (isCollapsed) collapsedRegexRules.add(rule);
-            else collapsedRegexRules.delete(rule);
+            if (isCollapsed) expandedRegexRules.delete(rule);
+            else expandedRegexRules.add(rule);
+            syncExpandedItemsToStorage('regex');
         }
     });
 
@@ -2221,8 +2384,9 @@ function bindRegexEvents() {
         const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
         const rule = settings.regexRules[index];
         if (rule) {
-            if (isCollapsed) collapsedRegexRules.add(rule);
-            else collapsedRegexRules.delete(rule);
+            if (isCollapsed) expandedRegexRules.delete(rule);
+            else expandedRegexRules.add(rule);
+            syncExpandedItemsToStorage('regex');
         }
     });
 
@@ -2234,9 +2398,10 @@ function bindRegexEvents() {
         $items.toggleClass('dc-item-collapsed', willCollapse);
         if (Array.isArray(settings.regexRules)) {
             settings.regexRules.forEach((r) => {
-                if (willCollapse) collapsedRegexRules.add(r);
-                else collapsedRegexRules.delete(r);
+                if (willCollapse) expandedRegexRules.delete(r);
+                else expandedRegexRules.add(r);
             });
+            syncExpandedItemsToStorage('regex');
         }
     });
 
@@ -2279,10 +2444,12 @@ function bindRegexEvents() {
             settings.regexRules = [{ find: '', replace: '' }];
             renderRegexRules();
             saveSettingsDebounced();
+            syncExpandedItemsToStorage('regex');
             return;
         }
         settings.regexRules.splice(index, 1);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('regex');
         renderRegexRules();
     });
 
@@ -2294,6 +2461,7 @@ function bindRegexEvents() {
         const [rule] = settings.regexRules.splice(index, 1);
         settings.regexRules.unshift(rule);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('regex');
         renderRegexRules();
     });
 
@@ -2304,6 +2472,7 @@ function bindRegexEvents() {
         if (index <= 0 || !settings.regexRules[index]) return;
         [settings.regexRules[index - 1], settings.regexRules[index]] = [settings.regexRules[index], settings.regexRules[index - 1]];
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('regex');
         renderRegexRules();
     });
 
@@ -2314,14 +2483,18 @@ function bindRegexEvents() {
         if (index < 0 || index >= settings.regexRules.length - 1 || !settings.regexRules[index]) return;
         [settings.regexRules[index + 1], settings.regexRules[index]] = [settings.regexRules[index], settings.regexRules[index + 1]];
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('regex');
         renderRegexRules();
     });
 
     // 新增规则
     $('#decliche_add_regex').on('click', function () {
         if (!Array.isArray(settings.regexRules)) settings.regexRules = [];
-        settings.regexRules.push({ find: '', replace: '' });
+        const newRule = { find: '', replace: '' };
+        settings.regexRules.push(newRule);
+        expandedRegexRules.add(newRule);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('regex');
         renderRegexRules();
     });
 }
@@ -2409,8 +2582,8 @@ function renderRepeatRules() {
             $item.find('.dc-move-down-repeat').addClass('dc-disabled').attr('title', '已在底部');
         }
 
-        // 维持折叠状态
-        if (collapsedRepeatRules.has(rule)) {
+        // 维持折叠状态（默认折叠，仅展开记忆中的条目）
+        if (!expandedRepeatRules.has(rule)) {
             $item.addClass('dc-item-collapsed');
         }
 
@@ -2444,6 +2617,7 @@ function initRepeatSortable() {
             if (newRules.length === settings.repeatRules.length) {
                 settings.repeatRules = newRules;
                 saveSettingsDebounced();
+                syncExpandedItemsToStorage('repeat');
             }
             renderRepeatRules();
         },
@@ -2462,8 +2636,9 @@ function bindRepeatEvents() {
         const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
         const rule = settings.repeatRules[index];
         if (rule) {
-            if (isCollapsed) collapsedRepeatRules.add(rule);
-            else collapsedRepeatRules.delete(rule);
+            if (isCollapsed) expandedRepeatRules.delete(rule);
+            else expandedRepeatRules.add(rule);
+            syncExpandedItemsToStorage('repeat');
         }
     });
 
@@ -2474,8 +2649,9 @@ function bindRepeatEvents() {
         const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
         const rule = settings.repeatRules[index];
         if (rule) {
-            if (isCollapsed) collapsedRepeatRules.add(rule);
-            else collapsedRepeatRules.delete(rule);
+            if (isCollapsed) expandedRepeatRules.delete(rule);
+            else expandedRepeatRules.add(rule);
+            syncExpandedItemsToStorage('repeat');
         }
     });
 
@@ -2487,9 +2663,10 @@ function bindRepeatEvents() {
         $items.toggleClass('dc-item-collapsed', willCollapse);
         if (Array.isArray(settings.repeatRules)) {
             settings.repeatRules.forEach((r) => {
-                if (willCollapse) collapsedRepeatRules.add(r);
-                else collapsedRepeatRules.delete(r);
+                if (willCollapse) expandedRepeatRules.delete(r);
+                else expandedRepeatRules.add(r);
             });
+            syncExpandedItemsToStorage('repeat');
         }
     });
 
@@ -2620,10 +2797,12 @@ function bindRepeatEvents() {
             }];
             renderRepeatRules();
             saveSettingsDebounced();
+            syncExpandedItemsToStorage('repeat');
             return;
         }
         settings.repeatRules.splice(index, 1);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('repeat');
         renderRepeatRules();
     });
 
@@ -2635,6 +2814,7 @@ function bindRepeatEvents() {
         const [rule] = settings.repeatRules.splice(index, 1);
         settings.repeatRules.unshift(rule);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('repeat');
         renderRepeatRules();
     });
 
@@ -2645,6 +2825,7 @@ function bindRepeatEvents() {
         if (index <= 0 || !settings.repeatRules[index]) return;
         [settings.repeatRules[index - 1], settings.repeatRules[index]] = [settings.repeatRules[index], settings.repeatRules[index - 1]];
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('repeat');
         renderRepeatRules();
     });
 
@@ -2655,21 +2836,25 @@ function bindRepeatEvents() {
         if (index < 0 || index >= settings.repeatRules.length - 1 || !settings.repeatRules[index]) return;
         [settings.repeatRules[index + 1], settings.repeatRules[index]] = [settings.repeatRules[index], settings.repeatRules[index + 1]];
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('repeat');
         renderRepeatRules();
     });
 
     // 新增规则
     $('#decliche_add_repeat').on('click', function () {
         if (!Array.isArray(settings.repeatRules)) settings.repeatRules = [];
-        settings.repeatRules.push({
+        const newRule = {
             find: '',
             tiers: [{ minCount: 2, rounds: 0 }],
             minCount: 2,
             rounds: 0,
             mode: 'individual',
             tag: ''
-        });
+        };
+        settings.repeatRules.push(newRule);
+        expandedRepeatRules.add(newRule);
         saveSettingsDebounced();
+        syncExpandedItemsToStorage('repeat');
         renderRepeatRules();
         // 自动滚动到新规则
         const $list = $('#decliche_repeat_list');
@@ -2744,10 +2929,7 @@ function loadSettingsUI() {
 function bindTabs() {
     $('#decliche_settings').on('click', '.dc-tab', function () {
         const tab = $(this).attr('data-tab');
-        $('#decliche_settings .dc-tab').removeClass('active');
-        $(this).addClass('active');
-        $('#decliche_settings .dc-tab-panel').removeClass('active');
-        $(`#decliche_settings .dc-tab-panel[data-panel="${tab}"]`).addClass('active');
+        setActiveTab(tab, true);
     });
 }
 
@@ -2756,12 +2938,29 @@ function bindSettingsEvents() {
 
     bindTabs();
 
+    // 最外层抽屉展开/折叠状态记忆
+    $('#decliche_settings > .inline-drawer > .inline-drawer-toggle').on('click', function () {
+        if (isRestoringDrawer) return;
+        const $icon = $(this).find('.inline-drawer-icon');
+        setTimeout(() => {
+            const isOpen = $icon.hasClass('up') || !$icon.hasClass('down');
+            uiState.drawerOpen = isOpen;
+            saveUIState();
+        }, 0);
+    });
+
     // 卡片头部折叠/展开
     $('#decliche_settings').on('click', '.dc-card-head', function (e) {
         if ($(e.target).closest('input, select, textarea, button, .dc-switch, .dc-help, a, .dc-btn').length) {
             return;
         }
-        $(this).closest('.dc-collapsible-card').toggleClass('dc-card-collapsed');
+        const $card = $(this).closest('.dc-collapsible-card');
+        const isCollapsed = $card.toggleClass('dc-card-collapsed').hasClass('dc-card-collapsed');
+        const cardId = $card.attr('data-card-id');
+        if (cardId) {
+            uiState.cards[cardId] = !isCollapsed;
+            saveUIState();
+        }
     });
 
     $('#decliche_enabled').on('change', function () {
@@ -2974,6 +3173,7 @@ function bindConfigIOEvents() {
                 return;
             }
             saveSettingsDebounced();
+            syncAllExpandedItemsToStorage();
             loadSettingsUI();
             refreshBackupInfo();
             toastr.success('已导入配置。', LOG);
@@ -2997,6 +3197,7 @@ function bindConfigIOEvents() {
             return;
         }
         saveSettingsDebounced();
+        syncAllExpandedItemsToStorage();
         loadSettingsUI();
         refreshBackupInfo();
         toastr.success('已恢复到上次导出的配置。', LOG);
@@ -3007,6 +3208,7 @@ function bindConfigIOEvents() {
         const factory = getFactoryConfig();
         applyImportedConfig(settings, factory);
         saveSettingsDebounced();
+        syncAllExpandedItemsToStorage();
         loadSettingsUI();
         refreshBackupInfo();
         toastr.info('已恢复出厂默认配置。', LOG);
@@ -3045,6 +3247,12 @@ jQuery(async () => {
         bindSettingsEvents();
     } catch (error) {
         console.error(`${LOG} 绑定设置事件失败:`, error);
+    }
+    try {
+        loadUIState();
+        applyUIState();
+    } catch (error) {
+        console.error(`${LOG} 恢复 UI 折叠状态失败:`, error);
     }
     try {
         loadSettingsUI();

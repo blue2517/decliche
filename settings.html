@@ -5,6 +5,7 @@
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
+            <div class="dc-drawer-inner">
 
             <div class="dc-intro">
                 拦截 AI 正文后，发起一次独立调用进行"去八股"。该调用<b>不重写全文</b>，
@@ -67,7 +68,7 @@
                     </div>
                 </div>
 
-                <div class="dc-card dc-collapsible-card">
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="sampling">
                     <div class="dc-card-head">
                         <div class="dc-card-head-left">
                             <div class="dc-card-title"><i class="fa-solid fa-sliders"></i> 采样参数</div>
@@ -97,7 +98,7 @@
 
             <!-- ============ TAB: 连接 / 模型 ============ -->
             <div class="dc-tab-panel" data-panel="connection">
-                <div class="dc-card dc-collapsible-card">
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="connection">
                     <div class="dc-card-head">
                         <div class="dc-card-head-left">
                             <div class="dc-card-title"><i class="fa-solid fa-plug"></i> 连接配置</div>
@@ -167,7 +168,7 @@
 
             <!-- ============ TAB: 提示词 ============ -->
             <div class="dc-tab-panel" data-panel="prompts">
-                <div class="dc-card dc-collapsible-card">
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="extract">
                     <div class="dc-card-head">
                         <div class="dc-card-head-left">
                             <div class="dc-card-title"><i class="fa-solid fa-filter"></i> 正文提取范围</div>
@@ -227,7 +228,7 @@
                         <small class="dc-hint">最小匹配，每个结束符号绑定它前面最近的起始符号。仅影响交给模型的文本，替换仍作用于完整原文。</small>
                     </div>
                 </div>
-                <div class="dc-card dc-collapsible-card">
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="regex">
                     <div class="dc-card-head">
                         <div class="dc-card-head-left">
                             <div class="dc-card-title"><i class="fa-solid fa-code"></i> 待优化文本正则处理</div>
@@ -265,7 +266,7 @@
                         <small class="dc-hint">查找支持 <code>/pattern/flags</code>，替换支持 <code>$1</code>、<code>$2</code>。仅影响模型审阅文本。</small>
                     </div>
                 </div>
-                <div class="dc-card dc-collapsible-card">
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="repeat">
                     <div class="dc-card-head">
                         <div class="dc-card-head-left">
                             <div class="dc-card-title"><i class="fa-solid fa-arrows-rotate"></i> 高频 / 重复词检测</div>
@@ -316,7 +317,7 @@
                         <small class="dc-hint">支持 <code>/pattern/flags</code> 或 <code>词1|词2</code> 正则。每条规则独立设定阈值 m、前文轮数 n（0为仅本回合）与计数方式。</small>
                     </div>
                 </div>
-                <div class="dc-card dc-collapsible-card">
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="prompts">
                     <div class="dc-card-head">
                         <div class="dc-card-head-left">
                             <div class="dc-card-title"><i class="fa-solid fa-wand-magic-sparkles"></i> 提示词设计器</div>
@@ -348,7 +349,7 @@
                     </div>
                 </div>
 
-                <div class="dc-card dc-collapsible-card">
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="config_io">
                     <div class="dc-card-head">
                         <div class="dc-card-head-left">
                             <div class="dc-card-title"><i class="fa-solid fa-file-arrow-down"></i> 配置导入 / 导出</div>
@@ -383,6 +384,7 @@
                 </div>
             </div>
 
+            </div>
         </div>
     </div>
 </div>
