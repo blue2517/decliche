@@ -482,6 +482,27 @@
     resize: vertical;
 }
 
+#decliche_settings .dc-repeat-top-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
+}
+
+#decliche_settings .dc-repeat-tiers-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 10px;
+    align-items: start;
+}
+
+#decliche_settings .dc-repeat-tier-panel {
+    min-width: 0;
+    padding: 8px;
+    border: 1px solid var(--dc-border);
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.08);
+}
+
 #decliche_settings .dc-repeat-params {
     display: flex;
     flex-wrap: wrap;
@@ -489,18 +510,24 @@
     gap: 10px;
 }
 
-#decliche_settings .dc-repeat-tiers-list {
+#decliche_settings .dc-repeat-params > .dc-field {
+    min-width: 150px;
+}
+
+#decliche_settings .dc-repeat-tiers-list,
+#decliche_settings .dc-repeat-inject-tiers-list {
     display: flex;
     flex-direction: column;
     gap: 6px;
     margin-top: 4px;
 }
 
-#decliche_settings .dc-repeat-tier-row {
+#decliche_settings .dc-repeat-tier-row,
+#decliche_settings .dc-repeat-inject-tier-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 6px 10px;
+    gap: 8px;
+    padding: 6px 8px;
     background: rgba(0, 0, 0, 0.12);
     border: 1px solid var(--dc-border);
     border-radius: 6px;
@@ -514,16 +541,29 @@
     min-width: 45px;
 }
 
-#decliche_settings .dc-del-repeat-tier {
+#decliche_settings .dc-del-repeat-tier,
+#decliche_settings .dc-del-repeat-inject-tier {
     margin-left: auto;
 }
 
-#decliche_settings .dc-add-repeat-tier {
+#decliche_settings .dc-add-repeat-tier,
+#decliche_settings .dc-add-repeat-inject-tier {
     align-self: flex-start;
 }
 
+#decliche_settings .dc-repeat-tiers-empty {
+    font-size: 0.78em;
+    opacity: 0.55;
+    padding: 8px 10px;
+    border: 1px dashed var(--dc-border);
+    border-radius: 6px;
+    text-align: center;
+}
+
 #decliche_settings .dc-field-sm {
-    flex: 0 0 95px;
+    flex: 1 1 68px;
+    min-width: 60px;
+    max-width: 100px;
 }
 
 /* ---------- 自定义开关 ---------- */

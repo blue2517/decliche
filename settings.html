@@ -273,7 +273,7 @@
                             <span class="dc-card-badge dc-repeat-count-badge"></span>
                         </div>
                         <span class="dc-title-actions">
-                            <span class="dc-help" title="统计词汇或句式在指定范围内的出现频次。当频次达到阈值 m 时，在待处理文本中用指定标签包裹（如 <repeat>温热</repeat>），未达到则不打标。&#10;支持独立计数（适合 词1|词2 批量设置）与合并计数（适合句式模式）。&#10;注意：仅影响发送给模型的审阅文本，替换时标签会被自动剥离，不污染聊天记录。">
+                            <span class="dc-help" title="统计词汇或句式在指定范围内的出现频次，支持两套互不干扰的阶梯条件：&#10;1. 触发阶梯（去八股）：AI 回复后按阈值为审阅文本打标并参与智能门禁，用于触发二次去八股。&#10;2. 注入阶梯（主 API）：请求主 API 生成前仅对提示词中的历史 AI 回复动态打标，不改聊天记录，零额外请求。&#10;支持按词独立计数（词1|词2）与整条合并计数（句式模式）。">
                                 <i class="fa-solid fa-circle-question"></i>
                             </span>
                         </span>
@@ -286,22 +286,36 @@
                             <input type="checkbox" id="decliche_repeat_enabled">
                             <span class="dc-switch-track"></span>
                             <span class="dc-switch-label">
-                                <b>启用高频词检测</b>
-                                <small>超出频次阈值的词汇或句式将被打上包裹标签发送给模型审阅</small>
+                                <b>启用高频词检测（去八股）</b>
+                                <small>超出触发阶梯阈值的词汇或句式将被打上包裹标签发送给去八股模型审阅</small>
+                            </span>
+                        </label>
+                        <label class="dc-switch">
+                            <input type="checkbox" id="decliche_repeat_inject_enabled">
+                            <span class="dc-switch-track"></span>
+                            <span class="dc-switch-label">
+                                <b>启用主 API 注入标记</b>
+                                <small>请求主 API 生成前，按注入阶梯动态标记历史 AI 回复中的重复词（仅提示词生效，不改聊天记录）</small>
                             </span>
                         </label>
                         <div id="decliche_repeat_fields" class="dc-repeat-container">
-                            <div class="dc-grid2">
+                            <div class="dc-repeat-top-grid">
                                 <div class="dc-field">
-                                    <label>默认包裹标签</label>
+                                    <label>默认去八股标签</label>
                                     <input type="text" id="decliche_repeat_tag" class="text_pole"
                                         placeholder="例如：repeat 或 <repeat>$1</repeat>">
-                                    <small class="dc-hint">可填标签名（默认 repeat）或含 $1/$&amp; 的完整包裹模板。</small>
+                                    <small class="dc-hint">填标签名（默认 repeat）或含 $1/$&amp; 的包裹模板。</small>
+                                </div>
+                                <div class="dc-field">
+                                    <label>默认注入包裹标签</label>
+                                    <input type="text" id="decliche_repeat_inject_tag" class="text_pole"
+                                        placeholder="留空复用去八股标签，如 overused 或 <overused>$&amp;</overused>">
+                                    <small class="dc-hint">主 API 注入优先用此标签；留空回退默认去八股标签。</small>
                                 </div>
                                 <div class="dc-field">
                                     <label>提示词前文参考轮数 ({{prev_mes}})</label>
                                     <input type="number" id="decliche_prev_mes_rounds" class="text_pole" min="0" max="20" step="1" value="0">
-                                    <small class="dc-hint">控制注入到 {{prev_mes}} 占位符的前文 AI 轮数（0 为关闭，1~20 为轮数）。</small>
+                                    <small class="dc-hint">控制注入到 {{prev_mes}} 占位符的前文 AI 轮数（0 关闭，1~20 为轮数）。</small>
                                 </div>
                             </div>
                             <div id="decliche_repeat_list" class="dc-repeat-list"></div>
@@ -314,7 +328,7 @@
                                 </div>
                             </div>
                         </div>
-                        <small class="dc-hint">支持 <code>/pattern/flags</code> 或 <code>词1|词2</code> 正则。每条规则独立设定阈值 m、前文轮数 n（0为仅本回合）与计数方式。</small>
+                        <small class="dc-hint">支持 <code>/pattern/flags</code> 或 <code>词1|词2</code> 正则。每条规则独立设置去八股「触发阶梯」与主 API「注入阶梯」（留空则不注入）。</small>
                     </div>
                 </div>
                 <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="prompts">
@@ -483,11 +497,20 @@
                 <label>查找正则 / 词汇组合 <small>(支持 /pattern/flags 或 词1|词2)</small></label>
                 <textarea class="text_pole dc-repeat-find" rows="2" placeholder="例如：温热|发颤|紧绷 或 不是[^\s，。！？]+而是[^\s，。！？]+"></textarea>
             </div>
-            <div class="dc-field">
-                <label>触发阶梯条件 <small>(OR 关系，满足任一阶梯即命中打标)</small></label>
-                <div class="dc-repeat-tiers-list"></div>
-                <div class="dc-btn dc-btn-ghost dc-btn-sm dc-add-repeat-tier" style="margin-top: 4px;">
-                    <i class="fa-solid fa-plus"></i> 添加阶梯条件
+            <div class="dc-repeat-tiers-grid">
+                <div class="dc-field dc-repeat-tier-panel">
+                    <label>触发阶梯条件（去八股） <small>(OR，n=0 仅本回合)</small></label>
+                    <div class="dc-repeat-tiers-list"></div>
+                    <div class="dc-btn dc-btn-ghost dc-btn-sm dc-add-repeat-tier" style="margin-top: 4px;">
+                        <i class="fa-solid fa-plus"></i> 添加触发阶梯
+                    </div>
+                </div>
+                <div class="dc-field dc-repeat-tier-panel">
+                    <label>注入阶梯条件（主 API） <small>(OR，最近 n 轮，空=不注入)</small></label>
+                    <div class="dc-repeat-inject-tiers-list"></div>
+                    <div class="dc-btn dc-btn-ghost dc-btn-sm dc-add-repeat-inject-tier" style="margin-top: 4px;">
+                        <i class="fa-solid fa-plus"></i> 添加注入阶梯
+                    </div>
                 </div>
             </div>
             <div class="dc-row dc-repeat-params">
@@ -499,8 +522,12 @@
                     </select>
                 </div>
                 <div class="dc-field dc-grow">
-                    <label>自定义包裹标签 <small>(留空默认 repeat)</small></label>
+                    <label>自定义去八股标签 <small>(留空默认 repeat)</small></label>
                     <input type="text" class="text_pole dc-repeat-custom-tag" placeholder="例如：repeat 或 <repeat>$&</repeat>">
+                </div>
+                <div class="dc-field dc-grow">
+                    <label>自定义注入标签 <small>(留空回退默认)</small></label>
+                    <input type="text" class="text_pole dc-repeat-custom-inject-tag" placeholder="例如：overused 或 <overused>$&</overused>">
                 </div>
             </div>
         </div>

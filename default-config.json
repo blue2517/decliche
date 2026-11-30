@@ -36,6 +36,8 @@
         "prevMesRounds": 0,
         "repeatEnabled": false,
         "repeatTag": "repeat",
+        "repeatInjectEnabled": false,
+        "repeatInjectTag": "",
         "repeatRules": [
             {
                 "find": "温热|发颤|紧绷",
@@ -44,8 +46,10 @@
                 ],
                 "minCount": 2,
                 "rounds": 0,
+                "injectTiers": [],
                 "mode": "individual",
-                "tag": ""
+                "tag": "",
+                "injectTag": ""
             }
         ],
         "prompts": [

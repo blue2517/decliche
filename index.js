@@ -30,8 +30,10 @@ const DEFAULT_REPEAT_RULE = {
     tiers: [{ minCount: 2, rounds: 0 }],
     minCount: 2,
     rounds: 0,
+    injectTiers: [],
     mode: 'individual',
     tag: '',
+    injectTag: '',
 };
 
 // 默认提示词链。核心约束：思考写在 <think> 内，修改指令写在 <edits> 内，绝不重写全文。
@@ -168,6 +170,8 @@ const defaultSettings = {
     // 待优化正文高频词/重复词检测：按词频阈值自动打标，支持按词独立计数或整条合并计数
     repeatEnabled: false,
     repeatTag: 'repeat',
+    repeatInjectEnabled: false,
+    repeatInjectTag: '',
     repeatRules: [structuredClone(DEFAULT_REPEAT_RULE)],
     // 最近一次导出的配置快照（备份）。点"恢复上次导出"即从此还原。
     // 浏览器无法写入扩展文件夹，所以备份持久化在扩展设置里（随 ST 设置保存）。
@@ -181,7 +185,7 @@ const CONFIG_KEYS = [
     'extractEnabled', 'extractTags', 'excludeEnabled', 'excludeTags',
     'purgeEnabled', 'purgeRules',
     'regexEnabled', 'regexRules',
-    'prevMesRounds', 'repeatEnabled', 'repeatTag', 'repeatRules',
+    'prevMesRounds', 'repeatEnabled', 'repeatTag', 'repeatInjectEnabled', 'repeatInjectTag', 'repeatRules',
     'prompts',
 ];
 
@@ -261,6 +265,19 @@ function getSettings() {
             if (r.rounds === undefined) {
                 r.rounds = r.tiers[0].rounds;
             }
+            if (!Array.isArray(r.injectTiers)) {
+                r.injectTiers = [];
+            } else {
+                r.injectTiers = r.injectTiers
+                    .filter((t) => t && typeof t === 'object')
+                    .map((t) => ({
+                        minCount: Number.isInteger(Number(t.minCount)) && Number(t.minCount) >= 1 ? Number(t.minCount) : 2,
+                        rounds: Number.isInteger(Number(t.rounds)) && Number(t.rounds) >= 1 ? Number(t.rounds) : 1,
+                    }));
+            }
+            if (typeof r.injectTag !== 'string') {
+                r.injectTag = '';
+            }
         }
     }
     if (s.prevMesRounds === undefined) {
@@ -268,6 +285,14 @@ function getSettings() {
     }
     if (s.repeatTag === undefined) {
         s.repeatTag = 'repeat';
+    }
+    if (s.repeatInjectEnabled === undefined) {
+        s.repeatInjectEnabled = false;
+    } else {
+        s.repeatInjectEnabled = Boolean(s.repeatInjectEnabled);
+    }
+    if (s.repeatInjectTag === undefined) {
+        s.repeatInjectTag = '';
     }
     if (s.autoTriggerMode === undefined) {
         s.autoTriggerMode = 'smart';
@@ -356,6 +381,8 @@ function applyImportedConfig(settings, raw) {
         prevMesRounds: (v) => (Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : 0),
         repeatEnabled: (v) => Boolean(v),
         repeatTag: (v) => String(v ?? 'repeat'),
+        repeatInjectEnabled: (v) => Boolean(v),
+        repeatInjectTag: (v) => String(v ?? ''),
         repeatRules: (v) => {
             if (!Array.isArray(v)) return null;
             return v
@@ -368,13 +395,23 @@ function applyImportedConfig(settings, raw) {
                         minCount: Number.isInteger(Number(t?.minCount)) && Number(t.minCount) > 0 ? Number(t.minCount) : 2,
                         rounds: Number.isInteger(Number(t?.rounds)) && Number(t.rounds) >= 0 ? Number(t.rounds) : 0,
                     }));
+                    const injectTiers = Array.isArray(r.injectTiers)
+                        ? r.injectTiers
+                            .filter((t) => t && typeof t === 'object')
+                            .map((t) => ({
+                                minCount: Number.isInteger(Number(t.minCount)) && Number(t.minCount) >= 1 ? Number(t.minCount) : 2,
+                                rounds: Number.isInteger(Number(t.rounds)) && Number(t.rounds) >= 1 ? Number(t.rounds) : 1,
+                            }))
+                        : [];
                     return {
                         find: String(r.find ?? ''),
                         tiers,
                         minCount: tiers[0].minCount,
                         rounds: tiers[0].rounds,
+                        injectTiers,
                         mode: r.mode === 'merged' ? 'merged' : 'individual',
                         tag: String(r.tag ?? ''),
+                        injectTag: String(r.injectTag ?? ''),
                     };
                 });
         },
@@ -554,10 +591,14 @@ function stripInjectedTags(s, settings = null) {
     if (settings) {
         const defaultTag = extractTagName(settings.repeatTag);
         if (defaultTag) tagNames.add(escapeRegex(defaultTag));
+        const defaultInjectTag = extractTagName(settings.repeatInjectTag);
+        if (defaultInjectTag) tagNames.add(escapeRegex(defaultInjectTag));
         if (Array.isArray(settings.repeatRules)) {
             for (const r of settings.repeatRules) {
                 const rTag = extractTagName(r?.tag);
                 if (rTag) tagNames.add(escapeRegex(rTag));
+                const rInjectTag = extractTagName(r?.injectTag);
+                if (rInjectTag) tagNames.add(escapeRegex(rInjectTag));
             }
         }
     }
@@ -1152,6 +1193,335 @@ function getPreviousAiMessages(chat, currentMessageId, rounds, settings) {
     }
     return prevTexts;
 }
+
+// ===========================================================================
+// 主 API 请求前重复词注入拦截器（仅对发往主 API 的临时提示词生效，不改聊天记录）
+// ===========================================================================
+
+function sanitizePositiveInt(val, fallback) {
+    const n = Number(val);
+    return Number.isInteger(n) && n >= 1 ? n : fallback;
+}
+
+function mergeSpans(spans) {
+    if (!Array.isArray(spans) || spans.length === 0) return [];
+    const valid = spans
+        .filter((s) => s && Number.isInteger(s.start) && Number.isInteger(s.end) && s.start < s.end)
+        .sort((a, b) => a.start - b.start || b.end - a.end);
+    if (valid.length === 0) return [];
+    const merged = [{ start: valid[0].start, end: valid[0].end }];
+    for (let i = 1; i < valid.length; i++) {
+        const cur = valid[i];
+        const last = merged[merged.length - 1];
+        if (cur.start <= last.end) {
+            if (cur.end > last.end) last.end = cur.end;
+        } else {
+            merged.push({ start: cur.start, end: cur.end });
+        }
+    }
+    return merged;
+}
+
+function subtractSpans(baseSpans, excludeSpans) {
+    if (!Array.isArray(baseSpans) || baseSpans.length === 0) return [];
+    if (!Array.isArray(excludeSpans) || excludeSpans.length === 0) {
+        return baseSpans.filter((s) => s.start < s.end).map((s) => ({ start: s.start, end: s.end }));
+    }
+    const result = [];
+    for (const base of baseSpans) {
+        let cursor = base.start;
+        for (const ex of excludeSpans) {
+            if (ex.end <= cursor) continue;
+            if (ex.start >= base.end) break;
+            if (ex.start > cursor) {
+                result.push({ start: cursor, end: Math.min(ex.start, base.end) });
+            }
+            if (ex.end > cursor) {
+                cursor = Math.min(ex.end, base.end);
+            }
+            if (cursor >= base.end) break;
+        }
+        if (cursor < base.end) {
+            result.push({ start: cursor, end: base.end });
+        }
+    }
+    return result;
+}
+
+/**
+ * Compute character spans eligible for counting and tag injection while
+ * preserving excluded blocks, purge spans, and <think>/<thinking> intact.
+ */
+function getProcessableSpans(raw, settings) {
+    if (!raw || typeof raw !== 'string') return [];
+
+    const extractTags = settings?.extractEnabled ? parseTagList(settings.extractTags) : [];
+    const extractLower = new Set(extractTags.map((t) => t.toLowerCase()));
+    const rawExcluded = [];
+
+    if (settings?.excludeEnabled && settings?.excludeTags) {
+        for (const tag of parseTagList(settings.excludeTags)) {
+            const esc = escapeRegex(tag);
+            for (const s of findPairedSpans(raw, `<${esc}(?=[\\s>])[^>]*>`, `<\\/${esc}>`, 'gi')) {
+                rawExcluded.push({ start: s.start, end: s.end });
+            }
+        }
+    }
+
+    // 主 API 在拦截器执行前可能已由 PromptReasoning 把 <think> 注入到 mes 中；除非显式提取，否则一律兜底排除
+    for (const fallbackTag of ['thinking', 'think']) {
+        if (!extractLower.has(fallbackTag)) {
+            for (const s of findPairedSpans(raw, `<${fallbackTag}(?=[\\s>])[^>]*>`, `<\\/${fallbackTag}>`, 'gi')) {
+                rawExcluded.push({ start: s.start, end: s.end });
+            }
+        }
+    }
+
+    if (settings?.purgeEnabled && Array.isArray(settings?.purgeRules)) {
+        for (const rule of settings.purgeRules) {
+            const start = (rule?.start ?? '').trim();
+            const end = (rule?.end ?? '').trim();
+            if (start && end) {
+                try {
+                    for (const s of findPairedSpans(raw, escapeRegex(start), escapeRegex(end), 'g')) {
+                        rawExcluded.push({ start: s.start, end: s.end });
+                    }
+                } catch (e) {
+                    console.warn(`${LOG} 注入排除符号对解析失败，已跳过。`, e);
+                }
+            }
+        }
+    }
+
+    const excluded = mergeSpans(rawExcluded);
+
+    if (extractTags.length > 0) {
+        let masked = raw;
+        if (excluded.length > 0) {
+            const chars = [];
+            let cursor = 0;
+            for (const ex of excluded) {
+                chars.push(raw.slice(cursor, ex.start));
+                chars.push(' '.repeat(ex.end - ex.start));
+                cursor = ex.end;
+            }
+            chars.push(raw.slice(cursor));
+            masked = chars.join('');
+        }
+
+        const rawExtracted = [];
+        for (const tag of extractTags) {
+            const esc = escapeRegex(tag);
+            for (const s of findPairedSpans(masked, `<${esc}(?=[\\s>])[^>]*>`, `<\\/${esc}>`, 'gi')) {
+                rawExtracted.push({ start: s.innerStart, end: s.innerEnd });
+            }
+        }
+        const extracted = mergeSpans(rawExtracted);
+        return subtractSpans(extracted, excluded);
+    }
+
+    return subtractSpans([{ start: 0, end: raw.length }], excluded);
+}
+
+function reassembleSpans(raw, segments, segTexts) {
+    if (!Array.isArray(segments) || segments.length === 0) return raw;
+    let out = '';
+    let cursor = 0;
+    for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        out += raw.slice(cursor, seg.start);
+        out += segTexts[i];
+        cursor = seg.end;
+    }
+    out += raw.slice(cursor);
+    return out;
+}
+
+function resolveInjectTagConfig(rule, settings) {
+    return (rule?.injectTag || '').trim()
+        || (settings?.repeatInjectTag || '').trim()
+        || (rule?.tag || '').trim()
+        || (settings?.repeatTag || 'repeat').trim()
+        || 'repeat';
+}
+
+/**
+ * Dynamically count repeat rules over recent AI turns and wrap matching tokens
+ * inside prompt-only shallow copies on the outgoing chat array.
+ */
+function injectRepeatTagsForMainApi(chat, settings) {
+    if (!Array.isArray(chat) || chat.length === 0 || !Array.isArray(settings?.repeatRules)) {
+        return { modifiedMessages: 0, matchedRules: 0 };
+    }
+
+    const activeRules = settings.repeatRules.filter(
+        (r) => r && (r.find ?? '').trim() && Array.isArray(r.injectTiers) && r.injectTiers.length > 0,
+    );
+    if (activeRules.length === 0) {
+        return { modifiedMessages: 0, matchedRules: 0 };
+    }
+
+    let maxInjectRounds = 1;
+    for (const rule of activeRules) {
+        for (const tier of rule.injectTiers) {
+            const r = sanitizePositiveInt(tier?.rounds, 1);
+            if (r > maxInjectRounds) maxInjectRounds = r;
+        }
+    }
+
+    const aiEntries = [];
+    for (let i = chat.length - 1; i >= 0; i--) {
+        const msg = chat[i];
+        if (!msg || msg.is_user || msg.is_system) continue;
+        if (typeof msg.mes !== 'string' || !msg.mes.trim()) continue;
+        aiEntries.push({ chatIndex: i, raw: msg.mes });
+        if (aiEntries.length >= maxInjectRounds) break;
+    }
+    if (aiEntries.length === 0) {
+        return { modifiedMessages: 0, matchedRules: 0 };
+    }
+    aiEntries.reverse();
+
+    for (const entry of aiEntries) {
+        entry.segments = getProcessableSpans(entry.raw, settings);
+        entry.segTexts = entry.segments.map((s) => entry.raw.slice(s.start, s.end));
+        // 冻结规则执行前的干净文本做频次统计，避免前一条规则插入的标签影响后一条规则计数
+        entry.cleanText = entry.segTexts.join('\n');
+        entry.dirty = false;
+    }
+
+    const allUsedTags = new Set();
+    let matchedRules = 0;
+
+    for (const rule of activeRules) {
+        const findStr = (rule.find ?? '').trim();
+        let re;
+        try {
+            re = parseRegexPattern(findStr);
+        } catch (e) {
+            console.warn(`${LOG} 主 API 注入正则解析失败 [${findStr}]:`, e);
+            continue;
+        }
+        if (!re) continue;
+
+        let flags = re.flags;
+        if (!flags.includes('g')) flags += 'g';
+        const runRe = new RegExp(re.source, flags);
+
+        const replaceTpl = buildReplaceTemplate(resolveInjectTagConfig(rule, settings), 'repeat');
+        const cleanTag = extractTagName(replaceTpl) || 'repeat';
+        if (cleanTag) allUsedTags.add(cleanTag);
+
+        const mode = rule.mode === 'merged' ? 'merged' : 'individual';
+
+        if (mode === 'merged') {
+            let maxMatchedRounds = 0;
+            for (const tier of rule.injectTiers) {
+                const minCount = sanitizePositiveInt(tier?.minCount, 2);
+                const rounds = sanitizePositiveInt(tier?.rounds, 1);
+                const scopeText = aiEntries.slice(-rounds).map((e) => e.cleanText).join('\n');
+                const matches = scopeText.match(runRe) || [];
+                if (matches.length >= minCount && rounds > maxMatchedRounds) {
+                    maxMatchedRounds = rounds;
+                }
+            }
+
+            if (maxMatchedRounds > 0) {
+                matchedRules++;
+                const targetEntries = aiEntries.slice(-maxMatchedRounds);
+                for (const entry of targetEntries) {
+                    for (let k = 0; k < entry.segTexts.length; k++) {
+                        try {
+                            const updated = replaceSafely(entry.segTexts[k], runRe, replaceTpl, cleanTag);
+                            if (updated !== entry.segTexts[k]) {
+                                entry.segTexts[k] = updated;
+                                entry.dirty = true;
+                            }
+                        } catch (e) {
+                            console.warn(`${LOG} 主 API 注入合并打标失败 [${findStr}]:`, e);
+                        }
+                    }
+                }
+            }
+        } else {
+            const wordMaxRounds = new Map();
+            for (const tier of rule.injectTiers) {
+                const minCount = sanitizePositiveInt(tier?.minCount, 2);
+                const rounds = sanitizePositiveInt(tier?.rounds, 1);
+                const scopeText = aiEntries.slice(-rounds).map((e) => e.cleanText).join('\n');
+                const matches = scopeText.match(runRe) || [];
+                const countMap = new Map();
+                for (const m of matches) {
+                    countMap.set(m, (countMap.get(m) || 0) + 1);
+                }
+                for (const [w, count] of countMap.entries()) {
+                    if (count >= minCount && rounds > (wordMaxRounds.get(w) || 0)) {
+                        wordMaxRounds.set(w, rounds);
+                    }
+                }
+            }
+
+            if (wordMaxRounds.size > 0) {
+                matchedRules++;
+                const overallMax = Math.max(...wordMaxRounds.values());
+                const limit = Math.min(overallMax, aiEntries.length);
+                for (let offset = 1; offset <= limit; offset++) {
+                    const entry = aiEntries[aiEntries.length - offset];
+                    for (let k = 0; k < entry.segTexts.length; k++) {
+                        try {
+                            const updated = replaceSafely(
+                                entry.segTexts[k],
+                                runRe,
+                                replaceTpl,
+                                cleanTag,
+                                (match) => (wordMaxRounds.get(match) || 0) >= offset,
+                            );
+                            if (updated !== entry.segTexts[k]) {
+                                entry.segTexts[k] = updated;
+                                entry.dirty = true;
+                            }
+                        } catch (e) {
+                            console.warn(`${LOG} 主 API 注入独立打标失败 [${findStr}]:`, e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let modifiedMessages = 0;
+    for (const entry of aiEntries) {
+        if (!entry.dirty) continue;
+        for (let k = 0; k < entry.segTexts.length; k++) {
+            for (const t of allUsedTags) {
+                entry.segTexts[k] = collapseIdenticalTags(entry.segTexts[k], t);
+            }
+        }
+        const newMes = reassembleSpans(entry.raw, entry.segments, entry.segTexts);
+        if (newMes !== entry.raw) {
+            chat[entry.chatIndex] = { ...chat[entry.chatIndex], mes: newMes };
+            modifiedMessages++;
+        }
+    }
+
+    return { modifiedMessages, matchedRules };
+}
+
+/**
+ * SillyTavern generation interceptor entry point declared in manifest.json.
+ */
+async function declicheGenerateInterceptor(chat, _contextSize, _abort, type) {
+    const settings = getSettings();
+    if (!settings.enabled || !settings.repeatInjectEnabled) return;
+    if (type === 'quiet' || type === 'impersonate') return;
+
+    const stats = injectRepeatTagsForMainApi(chat, settings);
+    if (stats.modifiedMessages > 0) {
+        console.log(`${LOG} 主 API 注入已触发：命中 ${stats.matchedRules} 条规则，临时标记 ${stats.modifiedMessages} 条历史 AI 回复。`);
+    }
+}
+
+globalThis.declicheGenerateInterceptor = declicheGenerateInterceptor;
 
 // ===========================================================================
 // 去八股调用
@@ -2533,6 +2903,39 @@ function renderRuleTiers($item, rule) {
     });
 }
 
+function renderRuleInjectTiers($item, rule) {
+    const $list = $item.find('.dc-repeat-inject-tiers-list');
+    $list.empty();
+    if (!Array.isArray(rule.injectTiers)) {
+        rule.injectTiers = [];
+    }
+    if (rule.injectTiers.length === 0) {
+        $list.append('<div class="dc-repeat-tiers-empty">未配置（不参与主 API 注入）</div>');
+        return;
+    }
+    rule.injectTiers.forEach((tier, tIdx) => {
+        const minVal = sanitizePositiveInt(tier?.minCount, 2);
+        const roundsVal = sanitizePositiveInt(tier?.rounds, 1);
+        const $tierRow = $(`
+            <div class="dc-repeat-inject-tier-row" data-tier-index="${tIdx}">
+                <span class="dc-repeat-tier-badge">注入 #${tIdx + 1}</span>
+                <div class="dc-field dc-field-sm">
+                    <label>频次阈值 m</label>
+                    <input type="number" class="text_pole dc-repeat-inject-min-count" min="1" max="100" step="1" value="${minVal}" title="最近 n 轮内频次 >= m 时注入标记">
+                </div>
+                <div class="dc-field dc-field-sm">
+                    <label>最近轮数 n</label>
+                    <input type="number" class="text_pole dc-repeat-inject-rounds" min="1" max="20" step="1" value="${roundsVal}" title="统计并标记最近 n 轮历史 AI 回复（最小 1 轮）">
+                </div>
+                <div class="dc-mini-btn dc-del-repeat-inject-tier" title="删除此注入阶梯">
+                    <i class="fa-solid fa-xmark"></i>
+                </div>
+            </div>
+        `);
+        $list.append($tierRow);
+    });
+}
+
 function formatRulePreview(rule) {
     const findShort = (rule?.find ?? '').trim().replace(/\s+/g, ' ');
     const modeText = rule?.mode === 'merged' ? '合并' : '独立';
@@ -2545,7 +2948,15 @@ function formatRulePreview(rule) {
         return `>=${m}次/${r ? r + '轮' : '本回合'}`;
     });
     const tiersText = tierDescs.join(' 或 ');
-    return findShort ? `${findShort} (${tiersText}, ${modeText})` : '(空规则)';
+    const injectTiers = Array.isArray(rule?.injectTiers) ? rule.injectTiers : [];
+    if (!findShort) return '(空规则)';
+    if (injectTiers.length > 0) {
+        const injectText = injectTiers
+            .map((t) => `>=${sanitizePositiveInt(t?.minCount, 2)}次/近${sanitizePositiveInt(t?.rounds, 1)}轮`)
+            .join(' 或 ');
+        return `${findShort} (去八股: ${tiersText} | 注入: ${injectText}, ${modeText})`;
+    }
+    return `${findShort} (${tiersText}, ${modeText})`;
 }
 
 function renderRepeatRules() {
@@ -2569,8 +2980,10 @@ function renderRepeatRules() {
         $item.find('.dc-repeat-find').val(rule.find ?? '');
         $item.find('.dc-repeat-mode').val(rule.mode ?? 'individual');
         $item.find('.dc-repeat-custom-tag').val(rule.tag ?? '');
+        $item.find('.dc-repeat-custom-inject-tag').val(rule.injectTag ?? '');
 
         renderRuleTiers($item, rule);
+        renderRuleInjectTiers($item, rule);
 
         $item.find('.dc-repeat-preview').text(`: ${formatRulePreview(rule)}`);
 
@@ -2687,12 +3100,22 @@ function bindRepeatEvents() {
         }
     });
 
-    // 自定义标签输入
+    // 自定义去八股标签输入
     $list.on('input', '.dc-repeat-custom-tag', function () {
         const $item = $(this).closest('.dc-repeat-item');
         const index = Number($item.attr('data-index'));
         if (settings.repeatRules[index]) {
             settings.repeatRules[index].tag = String($(this).val());
+            saveSettingsDebounced();
+        }
+    });
+
+    // 自定义主 API 注入标签输入
+    $list.on('input', '.dc-repeat-custom-inject-tag', function () {
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        if (settings.repeatRules[index]) {
+            settings.repeatRules[index].injectTag = String($(this).val());
             saveSettingsDebounced();
         }
     });
@@ -2771,6 +3194,71 @@ function bindRepeatEvents() {
         }
     });
 
+    // 注入阶梯频次阈值输入
+    $list.on('input', '.dc-repeat-inject-min-count', function () {
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        const tierIdx = Number($(this).closest('.dc-repeat-inject-tier-row').attr('data-tier-index'));
+        const rule = settings.repeatRules[index];
+        if (rule && Array.isArray(rule.injectTiers) && rule.injectTiers[tierIdx]) {
+            const val = parseInt($(this).val(), 10);
+            rule.injectTiers[tierIdx].minCount = Number.isInteger(val) && val >= 1 ? val : 2;
+            updateItemPreview($item, index);
+            saveSettingsDebounced();
+        }
+    });
+
+    // 注入阶梯最近轮数输入
+    $list.on('input', '.dc-repeat-inject-rounds', function () {
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        const tierIdx = Number($(this).closest('.dc-repeat-inject-tier-row').attr('data-tier-index'));
+        const rule = settings.repeatRules[index];
+        if (rule && Array.isArray(rule.injectTiers) && rule.injectTiers[tierIdx]) {
+            const val = parseInt($(this).val(), 10);
+            rule.injectTiers[tierIdx].rounds = Number.isInteger(val) && val >= 1 ? val : 1;
+            updateItemPreview($item, index);
+            saveSettingsDebounced();
+        }
+    });
+
+    // 添加注入阶梯条件
+    $list.on('click', '.dc-add-repeat-inject-tier', function (e) {
+        e.stopPropagation();
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        const rule = settings.repeatRules[index];
+        if (rule) {
+            if (!Array.isArray(rule.injectTiers)) rule.injectTiers = [];
+            if (rule.injectTiers.length === 0) {
+                rule.injectTiers.push({ minCount: 2, rounds: 1 });
+            } else {
+                const lastTier = rule.injectTiers[rule.injectTiers.length - 1];
+                const nextMin = sanitizePositiveInt(lastTier?.minCount, 2) + 1;
+                const nextRounds = sanitizePositiveInt(lastTier?.rounds, 1) + 1;
+                rule.injectTiers.push({ minCount: nextMin, rounds: nextRounds });
+            }
+            renderRuleInjectTiers($item, rule);
+            updateItemPreview($item, index);
+            saveSettingsDebounced();
+        }
+    });
+
+    // 删除注入阶梯条件（允许删空）
+    $list.on('click', '.dc-del-repeat-inject-tier', function (e) {
+        e.stopPropagation();
+        const $item = $(this).closest('.dc-repeat-item');
+        const index = Number($item.attr('data-index'));
+        const tierIdx = Number($(this).closest('.dc-repeat-inject-tier-row').attr('data-tier-index'));
+        const rule = settings.repeatRules[index];
+        if (rule && Array.isArray(rule.injectTiers)) {
+            rule.injectTiers.splice(tierIdx, 1);
+            renderRuleInjectTiers($item, rule);
+            updateItemPreview($item, index);
+            saveSettingsDebounced();
+        }
+    });
+
     // 计数方式选择
     $list.on('change', '.dc-repeat-mode', function () {
         const $item = $(this).closest('.dc-repeat-item');
@@ -2792,8 +3280,10 @@ function bindRepeatEvents() {
                 tiers: [{ minCount: 2, rounds: 0 }],
                 minCount: 2,
                 rounds: 0,
+                injectTiers: [],
                 mode: 'individual',
-                tag: ''
+                tag: '',
+                injectTag: '',
             }];
             renderRepeatRules();
             saveSettingsDebounced();
@@ -2848,8 +3338,10 @@ function bindRepeatEvents() {
             tiers: [{ minCount: 2, rounds: 0 }],
             minCount: 2,
             rounds: 0,
+            injectTiers: [],
             mode: 'individual',
-            tag: ''
+            tag: '',
+            injectTag: '',
         };
         settings.repeatRules.push(newRule);
         expandedRepeatRules.add(newRule);
@@ -2888,6 +3380,10 @@ function updateSmartConditionPreview() {
     }
 }
 
+function updateRepeatFieldsVisibility(settings) {
+    $('#decliche_repeat_fields').toggleClass('dc-hidden', !settings.repeatEnabled && !settings.repeatInjectEnabled);
+}
+
 function loadSettingsUI() {
     const settings = getSettings();
     $('#decliche_enabled').prop('checked', settings.enabled);
@@ -2912,12 +3408,14 @@ function loadSettingsUI() {
     $('#decliche_regex_enabled').prop('checked', settings.regexEnabled);
     $('#decliche_repeat_enabled').prop('checked', settings.repeatEnabled);
     $('#decliche_repeat_tag').val(settings.repeatTag || 'repeat');
+    $('#decliche_repeat_inject_enabled').prop('checked', Boolean(settings.repeatInjectEnabled));
+    $('#decliche_repeat_inject_tag').val(settings.repeatInjectTag || '');
     $('#decliche_prev_mes_rounds').val(settings.prevMesRounds ?? 0);
     $('#decliche_extract_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.extractEnabled);
     $('#decliche_exclude_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.excludeEnabled);
     $('#decliche_purge_fields').toggleClass('dc-hidden', !settings.purgeEnabled);
     $('#decliche_regex_fields').toggleClass('dc-hidden', !settings.regexEnabled);
-    $('#decliche_repeat_fields').toggleClass('dc-hidden', !settings.repeatEnabled);
+    updateRepeatFieldsVisibility(settings);
     renderPurgeRules();
     renderRegexRules();
     renderRepeatRules();
@@ -3101,12 +3599,23 @@ function bindSettingsEvents() {
 
     $('#decliche_repeat_enabled').on('change', function () {
         settings.repeatEnabled = $(this).prop('checked');
-        $('#decliche_repeat_fields').toggleClass('dc-hidden', !settings.repeatEnabled);
+        updateRepeatFieldsVisibility(settings);
         saveSettingsDebounced();
     });
 
     $('#decliche_repeat_tag').on('input', function () {
         settings.repeatTag = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_repeat_inject_enabled').on('change', function () {
+        settings.repeatInjectEnabled = $(this).prop('checked');
+        updateRepeatFieldsVisibility(settings);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_repeat_inject_tag').on('input', function () {
+        settings.repeatInjectTag = String($(this).val());
         saveSettingsDebounced();
     });
 
