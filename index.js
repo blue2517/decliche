@@ -2098,7 +2098,50 @@ function checkSmartTrigger(messageId, settings, chat) {
 // 事件处理
 // ===========================================================================
 
+// 仅允许新接收消息触发自动去八股，并按 (swipe_id, gen_finished/send_date) 去重，
+// 防止其他插件（如 MVU/JS-Slash-Runner/ST-Prompt-Template）刷新楼层重发 CHARACTER_MESSAGE_RENDERED 导致二次触发。
+const pendingAutoMessageIds = new Set();
+const autoHandledSignatures = new WeakMap();
+
+function normalizeAutoTimestamp(ts) {
+    if (!ts) return '';
+    if (ts instanceof Date) return String(ts.getTime());
+    const parsed = Date.parse(ts);
+    return Number.isNaN(parsed) ? String(ts) : String(parsed);
+}
+
+function getAutoHandleSignature(message) {
+    const swipeId = message?.swipe_id ?? 0;
+    const finished = normalizeAutoTimestamp(message?.gen_finished ?? message?.send_date);
+    return `${swipeId}::${finished}`;
+}
+
+function hasAutoHandled(message, sig) {
+    const set = message && autoHandledSignatures.get(message);
+    return set ? set.has(sig) : false;
+}
+
+function markAutoHandled(message, sig) {
+    if (!message || typeof message !== 'object') return;
+    let set = autoHandledSignatures.get(message);
+    if (!set) {
+        set = new Set();
+        autoHandledSignatures.set(message, set);
+    }
+    set.add(sig);
+}
+
+function onMessageReceived(messageId) {
+    const id = Number(messageId);
+    if (Number.isInteger(id) && id >= 0) {
+        pendingAutoMessageIds.add(id);
+    }
+}
+
 async function onCharacterMessageRendered(messageId) {
+    const id = Number(messageId);
+    const isNewlyReceived = pendingAutoMessageIds.delete(id);
+
     const settings = getSettings();
     if (!settings.enabled) return;
 
@@ -2111,18 +2154,30 @@ async function onCharacterMessageRendered(messageId) {
     const message = context.chat?.[messageId];
     if (!message || message.is_user || message.is_system) return;
 
+    if (!isNewlyReceived) {
+        console.debug(`${LOG} 跳过非新接收消息的二次渲染触发 (消息 #${id})`);
+        return;
+    }
+
+    const sig = getAutoHandleSignature(message);
+    if (hasAutoHandled(message, sig)) {
+        console.debug(`${LOG} 消息 #${id} (${sig}) 已执行过自动去八股判定，跳过重复触发。`);
+        return;
+    }
+    markAutoHandled(message, sig);
+
     // 智能门禁判定
     if (settings.autoTriggerMode === 'smart') {
-        const smartResult = checkSmartTrigger(Number(messageId), settings, context.chat);
+        const smartResult = checkSmartTrigger(id, settings, context.chat);
         if (!smartResult.shouldTrigger) {
-            console.debug(`${LOG} 智能门禁拦截 (消息 #${messageId}): ${smartResult.reason}`);
+            console.debug(`${LOG} 智能门禁拦截 (消息 #${id}): ${smartResult.reason}`);
             return;
         }
-        console.log(`${LOG} 智能门禁通过 (消息 #${messageId}): ${smartResult.reason}，启动去八股。`);
+        console.log(`${LOG} 智能门禁通过 (消息 #${id}): ${smartResult.reason}，启动去八股。`);
     }
 
     try {
-        await declicheMessage(Number(messageId));
+        await declicheMessage(id);
     } catch (error) {
         console.error(`${LOG} 自动去八股失败:`, error);
     }
@@ -3772,8 +3827,12 @@ jQuery(async () => {
     // 事件委托绑定消息按钮点击
     document.addEventListener('click', onButtonClick, true);
 
+    eventSource.makeFirst(event_types.MESSAGE_RECEIVED, onMessageReceived);
     eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, onCharacterMessageRendered);
-    eventSource.on(event_types.CHAT_CHANGED, () => addButtonsToAllMessages());
+    eventSource.on(event_types.CHAT_CHANGED, () => {
+        pendingAutoMessageIds.clear();
+        addButtonsToAllMessages();
+    });
     eventSource.on(event_types.MORE_MESSAGES_LOADED, () => addButtonsToAllMessages());
 
     // 首次为已存在的消息补按钮
