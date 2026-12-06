@@ -36,6 +36,10 @@ const DEFAULT_REPEAT_RULE = {
     injectTag: '',
 };
 
+const DEFAULT_CACHE_TEMPLATE = `以下为最近经常出现的八股和重复词：
+{{匹配的八股}}
+{{匹配的重复词}}`;
+
 // 默认提示词链。核心约束：思考写在 <think> 内，修改指令写在 <edits> 内，绝不重写全文。
 const DEFAULT_PROMPTS = [
     {
@@ -172,6 +176,9 @@ const defaultSettings = {
     repeatTag: 'repeat',
     repeatInjectEnabled: false,
     repeatInjectTag: '',
+    repeatInjectCacheMode: false,
+    repeatInjectCacheRegexRounds: 2,
+    repeatInjectCacheTemplate: DEFAULT_CACHE_TEMPLATE,
     repeatRules: [structuredClone(DEFAULT_REPEAT_RULE)],
     // 最近一次导出的配置快照（备份）。点"恢复上次导出"即从此还原。
     // 浏览器无法写入扩展文件夹，所以备份持久化在扩展设置里（随 ST 设置保存）。
@@ -185,7 +192,7 @@ const CONFIG_KEYS = [
     'extractEnabled', 'extractTags', 'excludeEnabled', 'excludeTags',
     'purgeEnabled', 'purgeRules',
     'regexEnabled', 'regexRules',
-    'prevMesRounds', 'repeatEnabled', 'repeatTag', 'repeatInjectEnabled', 'repeatInjectTag', 'repeatRules',
+    'prevMesRounds', 'repeatEnabled', 'repeatTag', 'repeatInjectEnabled', 'repeatInjectTag', 'repeatInjectCacheMode', 'repeatInjectCacheRegexRounds', 'repeatInjectCacheTemplate', 'repeatRules',
     'prompts',
 ];
 
@@ -294,6 +301,16 @@ function getSettings() {
     if (s.repeatInjectTag === undefined) {
         s.repeatInjectTag = '';
     }
+    s.repeatInjectCacheMode = Boolean(s.repeatInjectCacheMode);
+    {
+        const rawCacheRounds = Number(s.repeatInjectCacheRegexRounds);
+        s.repeatInjectCacheRegexRounds = Number.isInteger(rawCacheRounds) && rawCacheRounds >= 0
+            ? Math.min(rawCacheRounds, 20)
+            : 2;
+    }
+    if (typeof s.repeatInjectCacheTemplate !== 'string') {
+        s.repeatInjectCacheTemplate = DEFAULT_CACHE_TEMPLATE;
+    }
     if (s.autoTriggerMode === undefined) {
         s.autoTriggerMode = 'smart';
     }
@@ -383,6 +400,12 @@ function applyImportedConfig(settings, raw) {
         repeatTag: (v) => String(v ?? 'repeat'),
         repeatInjectEnabled: (v) => Boolean(v),
         repeatInjectTag: (v) => String(v ?? ''),
+        repeatInjectCacheMode: (v) => Boolean(v),
+        repeatInjectCacheRegexRounds: (v) => {
+            const n = Number(v);
+            return Number.isInteger(n) && n >= 0 ? Math.min(n, 20) : 2;
+        },
+        repeatInjectCacheTemplate: (v) => (typeof v === 'string' ? v : DEFAULT_CACHE_TEMPLATE),
         repeatRules: (v) => {
             if (!Array.isArray(v)) return null;
             return v
@@ -1345,6 +1368,35 @@ function resolveInjectTagConfig(rule, settings) {
         || 'repeat';
 }
 
+function collectRecentAiEntries(chat, maxRounds, settings) {
+    if (!Array.isArray(chat) || chat.length === 0 || maxRounds <= 0) {
+        return [];
+    }
+
+    const aiEntries = [];
+    for (let i = chat.length - 1; i >= 0; i--) {
+        const msg = chat[i];
+        if (!msg || msg.is_user || msg.is_system) continue;
+        if (typeof msg.mes !== 'string' || !msg.mes.trim()) continue;
+        aiEntries.push({ chatIndex: i, raw: msg.mes });
+        if (aiEntries.length >= maxRounds) break;
+    }
+    if (aiEntries.length === 0) {
+        return [];
+    }
+    aiEntries.reverse();
+
+    for (const entry of aiEntries) {
+        entry.segments = getProcessableSpans(entry.raw, settings);
+        entry.segTexts = entry.segments.map((s) => entry.raw.slice(s.start, s.end));
+        // 冻结规则执行前的干净文本做频次统计，避免前一条规则插入的标签影响后一条规则计数
+        entry.cleanText = entry.segTexts.join('\n');
+        entry.dirty = false;
+    }
+
+    return aiEntries;
+}
+
 /**
  * Dynamically count repeat rules over recent AI turns and wrap matching tokens
  * inside prompt-only shallow copies on the outgoing chat array.
@@ -1369,25 +1421,9 @@ function injectRepeatTagsForMainApi(chat, settings) {
         }
     }
 
-    const aiEntries = [];
-    for (let i = chat.length - 1; i >= 0; i--) {
-        const msg = chat[i];
-        if (!msg || msg.is_user || msg.is_system) continue;
-        if (typeof msg.mes !== 'string' || !msg.mes.trim()) continue;
-        aiEntries.push({ chatIndex: i, raw: msg.mes });
-        if (aiEntries.length >= maxInjectRounds) break;
-    }
+    const aiEntries = collectRecentAiEntries(chat, maxInjectRounds, settings);
     if (aiEntries.length === 0) {
         return { modifiedMessages: 0, matchedRules: 0 };
-    }
-    aiEntries.reverse();
-
-    for (const entry of aiEntries) {
-        entry.segments = getProcessableSpans(entry.raw, settings);
-        entry.segTexts = entry.segments.map((s) => entry.raw.slice(s.start, s.end));
-        // 冻结规则执行前的干净文本做频次统计，避免前一条规则插入的标签影响后一条规则计数
-        entry.cleanText = entry.segTexts.join('\n');
-        entry.dirty = false;
     }
 
     const allUsedTags = new Set();
@@ -1507,13 +1543,286 @@ function injectRepeatTagsForMainApi(chat, settings) {
     return { modifiedMessages, matchedRules };
 }
 
+let activeGenMacroSnapshot = { active: false, value: '' };
+
+function clearActiveGenMacroSnapshot() {
+    activeGenMacroSnapshot = { active: false, value: '' };
+}
+
+function collectMatchedClichesForCache(aiEntries, settings) {
+    const rawRounds = Number(settings?.repeatInjectCacheRegexRounds);
+    const regexRounds = Number.isInteger(rawRounds) && rawRounds >= 0 ? Math.min(rawRounds, 20) : 2;
+    if (
+        regexRounds <= 0
+        || !Array.isArray(aiEntries)
+        || aiEntries.length === 0
+        || !Array.isArray(settings?.regexRules)
+        || settings.regexRules.length === 0
+    ) {
+        return [];
+    }
+
+    const targetEntries = aiEntries.slice(-regexRounds);
+    const matchedSet = new Set();
+
+    for (const rule of settings.regexRules) {
+        const findStr = (rule?.find ?? '').trim();
+        if (!findStr) continue;
+
+        let re;
+        try {
+            re = parseRegexPattern(findStr);
+        } catch (e) {
+            console.warn(`${LOG} 缓存模式八股正则解析失败 [${findStr}]:`, e);
+            continue;
+        }
+        if (!re) continue;
+
+        let flags = re.flags;
+        if (!flags.includes('g')) flags += 'g';
+        const runRe = new RegExp(re.source, flags);
+
+        const replaceStr = String(rule?.replace ?? '');
+        const preferGroup1 = replaceStr.includes('$1') && !replaceStr.includes('$2');
+
+        for (const entry of targetEntries) {
+            for (const segText of entry.segTexts) {
+                runRe.lastIndex = 0;
+                let m;
+                while ((m = runRe.exec(segText)) !== null) {
+                    if (m[0].length === 0) {
+                        runRe.lastIndex++;
+                        continue;
+                    }
+                    const val = (preferGroup1 && typeof m[1] === 'string') ? m[1] : m[0];
+                    const cleaned = val.trim();
+                    if (cleaned) matchedSet.add(cleaned);
+                }
+            }
+        }
+    }
+
+    return Array.from(matchedSet);
+}
+
+function collectMatchedRepeatsForCache(aiEntries, settings) {
+    if (!Array.isArray(aiEntries) || aiEntries.length === 0 || !Array.isArray(settings?.repeatRules)) {
+        return [];
+    }
+
+    const activeRules = settings.repeatRules.filter(
+        (r) => r && (r.find ?? '').trim() && Array.isArray(r.injectTiers) && r.injectTiers.length > 0,
+    );
+    if (activeRules.length === 0) {
+        return [];
+    }
+
+    const items = [];
+    const seen = new Set();
+    const pushItem = (token) => {
+        const cleaned = typeof token === 'string' ? token.trim() : '';
+        if (!cleaned || seen.has(cleaned)) return;
+        seen.add(cleaned);
+        items.push(cleaned);
+    };
+
+    for (const rule of activeRules) {
+        const findStr = (rule.find ?? '').trim();
+        let re;
+        try {
+            re = parseRegexPattern(findStr);
+        } catch (e) {
+            console.warn(`${LOG} 缓存模式重复词正则解析失败 [${findStr}]:`, e);
+            continue;
+        }
+        if (!re) continue;
+
+        let flags = re.flags;
+        if (!flags.includes('g')) flags += 'g';
+        const runRe = new RegExp(re.source, flags);
+        const mode = rule.mode === 'merged' ? 'merged' : 'individual';
+
+        if (mode === 'merged') {
+            let maxMatchedRounds = 0;
+            for (const tier of rule.injectTiers) {
+                const minCount = sanitizePositiveInt(tier?.minCount, 2);
+                const rounds = sanitizePositiveInt(tier?.rounds, 1);
+                const scopeText = aiEntries.slice(-rounds).map((e) => e.cleanText).join('\n');
+                const matches = scopeText.match(runRe) || [];
+                if (matches.length >= minCount && rounds > maxMatchedRounds) {
+                    maxMatchedRounds = rounds;
+                }
+            }
+
+            if (maxMatchedRounds > 0) {
+                const groupSet = new Set();
+                const targetEntries = aiEntries.slice(-maxMatchedRounds);
+                for (const entry of targetEntries) {
+                    for (const segText of entry.segTexts) {
+                        runRe.lastIndex = 0;
+                        let m;
+                        while ((m = runRe.exec(segText)) !== null) {
+                            if (m[0].length === 0) {
+                                runRe.lastIndex++;
+                                continue;
+                            }
+                            if (m[0].includes('<') || m[0].includes('>')) continue;
+                            const cleaned = m[0].trim();
+                            if (cleaned) groupSet.add(cleaned);
+                        }
+                    }
+                }
+                const unique = Array.from(groupSet);
+                if (unique.length === 1) {
+                    pushItem(unique[0]);
+                } else if (unique.length >= 2) {
+                    pushItem(`同类重复（${unique.join('/')}）`);
+                }
+            }
+        } else {
+            const wordMaxRounds = new Map();
+            for (const tier of rule.injectTiers) {
+                const minCount = sanitizePositiveInt(tier?.minCount, 2);
+                const rounds = sanitizePositiveInt(tier?.rounds, 1);
+                const scopeText = aiEntries.slice(-rounds).map((e) => e.cleanText).join('\n');
+                const matches = scopeText.match(runRe) || [];
+                const countMap = new Map();
+                for (const m of matches) {
+                    countMap.set(m, (countMap.get(m) || 0) + 1);
+                }
+                for (const [w, count] of countMap.entries()) {
+                    if (w.includes('<') || w.includes('>')) continue;
+                    if (count >= minCount && rounds > (wordMaxRounds.get(w) || 0)) {
+                        wordMaxRounds.set(w, rounds);
+                    }
+                }
+            }
+
+            for (const w of wordMaxRounds.keys()) {
+                pushItem(w);
+            }
+        }
+    }
+
+    return items;
+}
+
+function renderDeclicheCacheTemplate(template, matchedCliches, matchedRepeats) {
+    const clichesText = Array.isArray(matchedCliches) && matchedCliches.length > 0 ? matchedCliches.join('、') : '';
+    const repeatsText = Array.isArray(matchedRepeats) && matchedRepeats.length > 0 ? matchedRepeats.join('、') : '';
+    if (!clichesText && !repeatsText) return '';
+
+    const rawTpl = typeof template === 'string' ? template : DEFAULT_CACHE_TEMPLATE;
+    if (!rawTpl.trim()) return '';
+
+    const usesCliches = rawTpl.includes('{{匹配的八股}}');
+    const usesRepeats = rawTpl.includes('{{匹配的重复词}}');
+    if (usesCliches || usesRepeats) {
+        const hasVisibleMatch = (usesCliches && Boolean(clichesText)) || (usesRepeats && Boolean(repeatsText));
+        if (!hasVisibleMatch) return '';
+    }
+
+    const lines = rawTpl.replace(/\r\n/g, '\n').split('\n');
+    const keptLines = [];
+    for (const line of lines) {
+        const hasClichesPh = line.includes('{{匹配的八股}}');
+        const hasRepeatsPh = line.includes('{{匹配的重复词}}');
+        if (hasClichesPh || hasRepeatsPh) {
+            const lineHasValue = (hasClichesPh && Boolean(clichesText)) || (hasRepeatsPh && Boolean(repeatsText));
+            if (!lineHasValue) {
+                continue;
+            }
+        }
+        const replaced = line
+            .replace(/\{\{匹配的八股\}\}/g, () => clichesText)
+            .replace(/\{\{匹配的重复词\}\}/g, () => repeatsText);
+        keptLines.push(replaced);
+    }
+
+    const joined = keptLines.join('\n').replace(/^\n+|\n+$/g, '');
+    return joined.trim() ? joined : '';
+}
+
+function buildDeclicheWordsMacroContent(chat, settings) {
+    const rawRounds = Number(settings?.repeatInjectCacheRegexRounds);
+    const regexRounds = Number.isInteger(rawRounds) && rawRounds >= 0 ? Math.min(rawRounds, 20) : 2;
+
+    let maxInjectRounds = 0;
+    if (Array.isArray(settings?.repeatRules)) {
+        for (const rule of settings.repeatRules) {
+            if (!rule || !(rule.find ?? '').trim() || !Array.isArray(rule.injectTiers) || rule.injectTiers.length === 0) {
+                continue;
+            }
+            for (const tier of rule.injectTiers) {
+                const r = sanitizePositiveInt(tier?.rounds, 1);
+                if (r > maxInjectRounds) maxInjectRounds = r;
+            }
+        }
+    }
+
+    const neededRounds = Math.max(regexRounds, maxInjectRounds);
+    if (neededRounds <= 0) {
+        return { text: '', cliches: [], repeats: [] };
+    }
+
+    const aiEntries = collectRecentAiEntries(chat, neededRounds, settings);
+    if (aiEntries.length === 0) {
+        return { text: '', cliches: [], repeats: [] };
+    }
+
+    const cliches = collectMatchedClichesForCache(aiEntries, settings);
+    const repeats = collectMatchedRepeatsForCache(aiEntries, settings);
+    const text = renderDeclicheCacheTemplate(settings?.repeatInjectCacheTemplate, cliches, repeats);
+    return { text, cliches, repeats };
+}
+
+function resolveDeclicheWordsMacro() {
+    const settings = getSettings();
+    if (!settings.enabled || !settings.repeatInjectEnabled || !settings.repeatInjectCacheMode) {
+        return '';
+    }
+    if (activeGenMacroSnapshot.active) {
+        return activeGenMacroSnapshot.value;
+    }
+    return buildDeclicheWordsMacroContent(getContext()?.chat, settings).text;
+}
+
+function registerDeclicheWordsMacro() {
+    const context = getContext();
+    const desc = '去八股：缓存优化模式下输出近期命中八股与重复词';
+    if (context?.macros && typeof context.macros.register === 'function') {
+        context.macros.register('decliche_words', {
+            category: context.macros.category?.MISC ?? 'misc',
+            description: desc,
+            returns: 'Formatted cliché and repeated word reminders for prompt-cache optimization.',
+            handler: () => resolveDeclicheWordsMacro(),
+        });
+    }
+    if (typeof context?.registerMacro === 'function' && !context?.powerUserSettings?.experimental_macro_engine) {
+        context.registerMacro('decliche_words', () => resolveDeclicheWordsMacro(), desc);
+    }
+}
+
 /**
  * SillyTavern generation interceptor entry point declared in manifest.json.
  */
 async function declicheGenerateInterceptor(chat, _contextSize, _abort, type) {
+    if (type === 'quiet' || type === 'impersonate') return;
+    clearActiveGenMacroSnapshot();
+
     const settings = getSettings();
     if (!settings.enabled || !settings.repeatInjectEnabled) return;
-    if (type === 'quiet' || type === 'impersonate') return;
+
+    if (settings.repeatInjectCacheMode) {
+        const computed = buildDeclicheWordsMacroContent(chat, settings);
+        activeGenMacroSnapshot = { active: true, value: computed.text };
+        if (computed.text) {
+            console.log(`${LOG} 缓存优化模式已更新 {{decliche_words}}：八股 ${computed.cliches.length} 项，重复词 ${computed.repeats.length} 项。`);
+        } else {
+            console.debug(`${LOG} 缓存优化模式本次未命中八股或重复词，{{decliche_words}} 置空。`);
+        }
+        return;
+    }
 
     const stats = injectRepeatTagsForMainApi(chat, settings);
     if (stats.modifiedMessages > 0) {
@@ -3437,6 +3746,8 @@ function updateSmartConditionPreview() {
 
 function updateRepeatFieldsVisibility(settings) {
     $('#decliche_repeat_fields').toggleClass('dc-hidden', !settings.repeatEnabled && !settings.repeatInjectEnabled);
+    $('#decliche_repeat_inject_sub').toggleClass('dc-hidden', !settings.repeatInjectEnabled);
+    $('#decliche_repeat_cache_config').toggleClass('dc-hidden', !settings.repeatInjectEnabled || !settings.repeatInjectCacheMode);
 }
 
 function loadSettingsUI() {
@@ -3465,6 +3776,14 @@ function loadSettingsUI() {
     $('#decliche_repeat_tag').val(settings.repeatTag || 'repeat');
     $('#decliche_repeat_inject_enabled').prop('checked', Boolean(settings.repeatInjectEnabled));
     $('#decliche_repeat_inject_tag').val(settings.repeatInjectTag || '');
+    $('#decliche_repeat_inject_cache_mode').prop('checked', Boolean(settings.repeatInjectCacheMode));
+    $('#decliche_repeat_cache_regex_rounds').val(settings.repeatInjectCacheRegexRounds ?? 2);
+    $('#decliche_repeat_cache_template').val(
+        typeof settings.repeatInjectCacheTemplate === 'string'
+            ? settings.repeatInjectCacheTemplate
+            : DEFAULT_CACHE_TEMPLATE,
+    );
+    $('#decliche_cache_words_preview').addClass('dc-hidden').text('');
     $('#decliche_prev_mes_rounds').val(settings.prevMesRounds ?? 0);
     $('#decliche_extract_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.extractEnabled);
     $('#decliche_exclude_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.excludeEnabled);
@@ -3666,12 +3985,77 @@ function bindSettingsEvents() {
     $('#decliche_repeat_inject_enabled').on('change', function () {
         settings.repeatInjectEnabled = $(this).prop('checked');
         updateRepeatFieldsVisibility(settings);
+        clearActiveGenMacroSnapshot();
         saveSettingsDebounced();
     });
 
     $('#decliche_repeat_inject_tag').on('input', function () {
         settings.repeatInjectTag = String($(this).val());
         saveSettingsDebounced();
+    });
+
+    $('#decliche_repeat_inject_cache_mode').on('change', function () {
+        settings.repeatInjectCacheMode = $(this).prop('checked');
+        updateRepeatFieldsVisibility(settings);
+        clearActiveGenMacroSnapshot();
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_repeat_cache_regex_rounds').on('input', function () {
+        const val = parseInt($(this).val(), 10);
+        settings.repeatInjectCacheRegexRounds = Number.isInteger(val) && val >= 0 ? Math.min(val, 20) : 0;
+        clearActiveGenMacroSnapshot();
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_repeat_cache_template').on('input', function () {
+        settings.repeatInjectCacheTemplate = String($(this).val());
+        clearActiveGenMacroSnapshot();
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_copy_cache_macro').on('click', async function () {
+        const text = '{{decliche_words}}';
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+            }
+            toastr.success('已复制占位符 {{decliche_words}}。', LOG);
+        } catch (error) {
+            console.warn(`${LOG} 复制占位符失败:`, error);
+            toastr.warning('复制失败，请手动输入 {{decliche_words}}。', LOG);
+        }
+    });
+
+    $('#decliche_reset_cache_template').on('click', function () {
+        settings.repeatInjectCacheTemplate = DEFAULT_CACHE_TEMPLATE;
+        $('#decliche_repeat_cache_template').val(DEFAULT_CACHE_TEMPLATE);
+        clearActiveGenMacroSnapshot();
+        saveSettingsDebounced();
+        toastr.info('已恢复默认输出模板。', LOG);
+    });
+
+    $('#decliche_preview_cache_words').on('click', function () {
+        const $preview = $('#decliche_cache_words_preview');
+        const chat = getContext()?.chat;
+        if (!settings.enabled || !settings.repeatInjectEnabled || !settings.repeatInjectCacheMode) {
+            $preview.removeClass('dc-hidden').text('（未开启扩展 / 主 API 注入 / 缓存优化模式，{{decliche_words}} 当前输出为空字符串）');
+            return;
+        }
+        const computed = buildDeclicheWordsMacroContent(chat, settings);
+        const body = computed.text
+            ? computed.text
+            : '（当前历史 AI 回复未命中任何八股或重复词，{{decliche_words}} 输出为空字符串）';
+        $preview.removeClass('dc-hidden').text(body);
     });
 
     $('#decliche_prev_mes_rounds').on('input', function () {
@@ -3826,13 +4210,21 @@ jQuery(async () => {
 
     // 事件委托绑定消息按钮点击
     document.addEventListener('click', onButtonClick, true);
+    registerDeclicheWordsMacro();
 
     eventSource.makeFirst(event_types.MESSAGE_RECEIVED, onMessageReceived);
     eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, onCharacterMessageRendered);
     eventSource.on(event_types.CHAT_CHANGED, () => {
         pendingAutoMessageIds.clear();
+        clearActiveGenMacroSnapshot();
         addButtonsToAllMessages();
     });
+    if (event_types.GENERATION_ENDED) {
+        eventSource.on(event_types.GENERATION_ENDED, clearActiveGenMacroSnapshot);
+    }
+    if (event_types.GENERATION_STOPPED) {
+        eventSource.on(event_types.GENERATION_STOPPED, clearActiveGenMacroSnapshot);
+    }
     eventSource.on(event_types.MORE_MESSAGES_LOADED, () => addButtonsToAllMessages());
 
     // 首次为已存在的消息补按钮

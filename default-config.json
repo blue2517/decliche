@@ -38,6 +38,9 @@
         "repeatTag": "repeat",
         "repeatInjectEnabled": false,
         "repeatInjectTag": "",
+        "repeatInjectCacheMode": false,
+        "repeatInjectCacheRegexRounds": 2,
+        "repeatInjectCacheTemplate": "以下为最近经常出现的八股和重复词：\n{{匹配的八股}}\n{{匹配的重复词}}",
         "repeatRules": [
             {
                 "find": "温热|发颤|紧绷",

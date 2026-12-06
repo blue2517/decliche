@@ -298,6 +298,40 @@
                                 <small>请求主 API 生成前，按注入阶梯动态标记历史 AI 回复中的重复词（仅提示词生效，不改聊天记录）</small>
                             </span>
                         </label>
+                        <div id="decliche_repeat_inject_sub" class="dc-sub-card dc-hidden">
+                            <label class="dc-switch">
+                                <input type="checkbox" id="decliche_repeat_inject_cache_mode">
+                                <span class="dc-switch-track"></span>
+                                <span class="dc-switch-label">
+                                    <b>缓存优化模式</b>
+                                    <small>开启后不再往历史 AI 原文插入标签（保护 Prompt 缓存），改为通过全局占位符 <code>{{decliche_words}}</code> 输出八股与重复词</small>
+                                </span>
+                            </label>
+                            <div id="decliche_repeat_cache_config" class="dc-cache-config dc-hidden">
+                                <div class="dc-field">
+                                    <label>八股正则统计轮数（最近 n 轮 AI 回复）</label>
+                                    <input type="number" id="decliche_repeat_cache_regex_rounds" class="text_pole" min="0" max="20" step="1" value="2">
+                                    <small class="dc-hint">扫描最近 n 轮 AI 回复中命中「待优化文本正则处理」规则的词（0 为关闭，不依赖上方正则总开关）。</small>
+                                </div>
+                                <div class="dc-field">
+                                    <label><code>{{decliche_words}}</code> 输出模板</label>
+                                    <textarea id="decliche_repeat_cache_template" class="text_pole" rows="4" placeholder="以下为最近经常出现的八股和重复词：&#10;{{匹配的八股}}&#10;{{匹配的重复词}}"></textarea>
+                                    <small class="dc-hint">支持内部占位符 <code>{{匹配的八股}}</code>、<code>{{匹配的重复词}}</code>。单一项无匹配时自动移除对应占位符所在整行；两者皆无匹配或关闭模式时 <code>{{decliche_words}}</code> 整体置空。</small>
+                                </div>
+                                <div class="dc-row">
+                                    <div id="decliche_copy_cache_macro" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                        <i class="fa-solid fa-copy"></i> 复制 {{decliche_words}}
+                                    </div>
+                                    <div id="decliche_preview_cache_words" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                        <i class="fa-solid fa-eye"></i> 预览当前输出
+                                    </div>
+                                    <div id="decliche_reset_cache_template" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                        <i class="fa-solid fa-arrow-rotate-left"></i> 恢复默认模板
+                                    </div>
+                                </div>
+                                <pre id="decliche_cache_words_preview" class="dc-cache-preview dc-hidden"></pre>
+                            </div>
+                        </div>
                         <div id="decliche_repeat_fields" class="dc-repeat-container">
                             <div class="dc-repeat-top-grid">
                                 <div class="dc-field">

@@ -566,6 +566,34 @@
     max-width: 100px;
 }
 
+#decliche_settings .dc-cache-config {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+#decliche_settings #decliche_repeat_cache_template {
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.84em;
+    line-height: 1.45;
+    resize: vertical;
+    min-height: 76px;
+}
+
+#decliche_settings .dc-cache-preview {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--dc-border);
+    background: rgba(0, 0, 0, 0.22);
+    font-size: 0.8em;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 180px;
+    overflow-y: auto;
+}
+
 /* ---------- 自定义开关 ---------- */
 #decliche_settings .dc-switch {
     display: flex;
