@@ -552,12 +552,23 @@ function removePairedSpans(text, openSource, closeSource, flags = 'gi') {
     return out;
 }
 
-// 从模型输出中抽取 <think> 思考内容（仅用于展示，不参与替换）。
+// 从模型输出中抽取 <think> / <thinking> 思考内容（仅用于展示，不参与替换）。
 function extractThink(response) {
     if (!response || typeof response !== 'string') return '';
-    const spans = findPairedSpans(response, '<think(?=[\\s>])[^>]*>', '<\\/think>', 'gi');
-    if (spans.length === 0) return '';
-    return spans.map((s) => response.slice(s.innerStart, s.innerEnd).trim()).filter(Boolean).join('\n\n');
+    const thinkSpans = findPairedSpans(response, '<think(?=[\\s>])[^>]*>', '<\\/think>', 'gi');
+    const thinkingSpans = findPairedSpans(response, '<thinking(?=[\\s>])[^>]*>', '<\\/thinking>', 'gi');
+    const allSpans = [...thinkSpans, ...thinkingSpans].sort((a, b) => a.start - b.start || b.end - a.end);
+    if (allSpans.length === 0) return '';
+    // 去重嵌套区间，只保留外层
+    const topSpans = [];
+    let maxEnd = -1;
+    for (const s of allSpans) {
+        if (s.start >= maxEnd) {
+            topSpans.push(s);
+            maxEnd = s.end;
+        }
+    }
+    return topSpans.map((s) => response.slice(s.innerStart, s.innerEnd).trim()).filter(Boolean).join('\n\n');
 }
 
 function parseEditBlocks(response) {
@@ -583,21 +594,694 @@ function parseEditBlocks(response) {
     return blocks;
 }
 
-function looseFind(text, search) {
+// 精确唯一查找
+function findUniqueExact(text, search) {
+    if (!search) return { status: 'none' };
+    const first = text.indexOf(search);
+    if (first === -1) return { status: 'none' };
+    if (text.lastIndexOf(search) !== first) return { status: 'ambiguous' };
+    return { status: 'unique', index: first, length: search.length };
+}
+
+// 用全局正则执行唯一匹配检查（返回 none / unique / ambiguous）
+function findUniqueByRegex(text, re) {
+    re.lastIndex = 0;
+    const first = re.exec(text);
+    if (!first || first[0].length === 0) return { status: 'none' };
+    const second = re.exec(text);
+    if (second && second[0].length > 0) return { status: 'ambiguous' };
+    return { status: 'unique', index: first.index, length: first[0].length };
+}
+
+// 宽松空白唯一匹配（保留原有“容忍模型插入/删减空白或换行”的能力，并补齐歧义检测）
+function looseFindUnique(text, search) {
     const normWhitespace = (s) => s.replace(/\s+/g, ' ').trim();
     const needle = normWhitespace(search);
-    if (!needle) return { index: -1, length: 0 };
+    if (!needle) return { status: 'none' };
     // 用 \s*（而非 \s+）：中文原文词间通常无空白，模型却可能在 SEARCH 里插入换行。
     const escaped = needle
         .split(' ')
         .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
         .join('\\s*');
     try {
-        const re = new RegExp(escaped);
-        const m = re.exec(text);
-        if (m) return { index: m.index, length: m[0].length };
-    } catch (e) { /* 忽略 */ }
-    return { index: -1, length: 0 };
+        const re = new RegExp(escaped, 'g');
+        return findUniqueByRegex(text, re);
+    } catch (e) {
+        return { status: 'none' };
+    }
+}
+
+// 字符二元组 Sørensen-Dice 相似度（用于收缩匹配时的周边上下文一致性校验）
+function bigramDiceSimilarity(a, b) {
+    const na = a.replace(/\s+/g, '');
+    const nb = b.replace(/\s+/g, '');
+    if (!na && !nb) return 1;
+    if (!na || !nb) return 0;
+    if (na === nb) return 1;
+    if (na.length < 2 || nb.length < 2) {
+        return na === nb ? 1 : 0;
+    }
+    const counts = new Map();
+    for (let i = 0; i < na.length - 1; i++) {
+        const bg = na.slice(i, i + 2);
+        counts.set(bg, (counts.get(bg) || 0) + 1);
+    }
+    let overlap = 0;
+    for (let i = 0; i < nb.length - 1; i++) {
+        const bg = nb.slice(i, i + 2);
+        const c = counts.get(bg) || 0;
+        if (c > 0) {
+            overlap++;
+            counts.set(bg, c - 1);
+        }
+    }
+    return (2 * overlap) / ((na.length - 1) + (nb.length - 1));
+}
+
+// 校验被裁剪掉的前后缀在原文对应周边是否与 search 一致，防止短锚点误命中其他段落
+function verifySurroundingContext(haystack, matchStart, matchEnd, fullSearch, leftDiscardLen, rightDiscardLen) {
+    const THRESHOLD = 0.65;
+    if (leftDiscardLen > 0) {
+        const expectedLeft = fullSearch.slice(0, leftDiscardLen);
+        if (expectedLeft.replace(/\s+/g, '').length >= 4) {
+            const exactStart = Math.max(0, matchStart - leftDiscardLen);
+            const pad = Math.min(6, Math.ceil(leftDiscardLen * 0.2) + 2);
+            const wideStart = Math.max(0, matchStart - leftDiscardLen - pad);
+            const simExact = bigramDiceSimilarity(expectedLeft, haystack.slice(exactStart, matchStart));
+            const simWide = bigramDiceSimilarity(expectedLeft, haystack.slice(wideStart, matchStart));
+            if (Math.max(simExact, simWide) < THRESHOLD) return false;
+        }
+    }
+    if (rightDiscardLen > 0) {
+        const expectedRight = fullSearch.slice(fullSearch.length - rightDiscardLen);
+        if (expectedRight.replace(/\s+/g, '').length >= 4) {
+            const exactEnd = Math.min(haystack.length, matchEnd + rightDiscardLen);
+            const pad = Math.min(6, Math.ceil(rightDiscardLen * 0.2) + 2);
+            const wideEnd = Math.min(haystack.length, matchEnd + rightDiscardLen + pad);
+            const simExact = bigramDiceSimilarity(expectedRight, haystack.slice(matchEnd, exactEnd));
+            const simWide = bigramDiceSimilarity(expectedRight, haystack.slice(matchEnd, wideEnd));
+            if (Math.max(simExact, simWide) < THRESHOLD) return false;
+        }
+    }
+    return true;
+}
+
+// 策略 1：公共前后缀收缩（Diff-Core Shrinking）
+// 当模型把未改动的长句/对话一起抄进 <old>/<new> 并在远处写错标点时，
+// 提取实际变更核心 + 最小唯一上下文锚点，避开远处误抄符号且完全保留原文标点。
+function findByDiffCoreShrinking(haystack, search, replace) {
+    if (!search || search === replace) return { status: 'none' };
+
+    const minLen = Math.min(search.length, replace.length);
+    let prefixLen = 0;
+    while (prefixLen < minLen && search[prefixLen] === replace[prefixLen]) {
+        prefixLen++;
+    }
+    let suffixLen = 0;
+    while (
+        suffixLen < (minLen - prefixLen) &&
+        search[search.length - 1 - suffixLen] === replace[replace.length - 1 - suffixLen]
+    ) {
+        suffixLen++;
+    }
+    if (prefixLen === 0 && suffixLen === 0) return { status: 'none' };
+
+    const searchNonWsLen = search.replace(/\s+/g, '').length;
+    const minAnchorNonWs = Math.min(searchNonWsLen, 6);
+
+    const candidates = [];
+    const seen = new Set();
+    const addCandidate = (l, r) => {
+        const cl = Math.min(Math.max(0, l), prefixLen);
+        const cr = Math.min(Math.max(0, r), suffixLen);
+        if (cl === prefixLen && cr === suffixLen) return; // 与全文相同，前面已尝试过
+        const key = `${cl}:${cr}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            candidates.push([cl, cr]);
+        }
+    };
+
+    // 先尝试双侧均衡窗口（先中等再扩展，再试更紧凑的窗口避开近处错字）
+    for (const k of [6, 10, 16, 24, 36, 4, 3, 2]) {
+        addCandidate(k, k);
+    }
+    // 再尝试单侧锚定窗口（应对错标点紧挨着变更点左侧或右侧的情况）
+    for (const l of [0, 1, 2]) {
+        for (const r of [8, 14, 24, suffixLen]) {
+            addCandidate(l, r);
+        }
+    }
+    for (const r of [0, 1, 2]) {
+        for (const l of [8, 14, 24, prefixLen]) {
+            addCandidate(l, r);
+        }
+    }
+
+    for (const [l, r] of candidates) {
+        const leftDiscard = prefixLen - l;
+        const rightDiscard = suffixLen - r;
+        const subSearch = search.slice(leftDiscard, search.length - rightDiscard);
+        const subReplace = replace.slice(leftDiscard, replace.length - rightDiscard);
+
+        if (!subSearch || subSearch.replace(/\s+/g, '').length < minAnchorNonWs) continue;
+
+        let hit = findUniqueExact(haystack, subSearch);
+        if (hit.status === 'none') {
+            hit = looseFindUnique(haystack, subSearch);
+        }
+        if (hit.status === 'unique') {
+            const matchStart = hit.index;
+            const matchEnd = hit.index + hit.length;
+            if (verifySurroundingContext(haystack, matchStart, matchEnd, search, leftDiscard, rightDiscard)) {
+                return {
+                    status: 'applied_shrunk',
+                    start: matchStart,
+                    end: matchEnd,
+                    replacement: subReplace,
+                    matchedSearch: subSearch,
+                };
+            }
+        }
+    }
+
+    return { status: 'none' };
+}
+
+// 标点等价类定义（用于标点归一化匹配与字符级对齐评分）
+const PUNCT_TOKEN_RE = /(?:\.{2,6}|…+|。{2,6}|—+|--+|–+|[-~～,，:：;；、。．.!！?？"'“”‘’「」『』（）()【】\[\]])/g;
+const SINGLE_PUNCT_RE = /[-~～,，:：;；、。．.!！?？"'“”‘’「」『』（）()【】\[\]…—–]/;
+
+function getPunctGroupId(ch) {
+    if (/^[,，:：;；、]$/.test(ch)) return 'pause';
+    if (/^["'“”‘’「」『』]$/.test(ch)) return 'quote';
+    if (/^[.。．…]$/.test(ch)) return 'dot';
+    if (/^[!！]$/.test(ch)) return 'excl';
+    if (/^[?？]$/.test(ch)) return 'quest';
+    if (/^[—–-]$/.test(ch)) return 'dash';
+    if (/^[（(]$/.test(ch)) return 'lparen';
+    if (/^[）)]$/.test(ch)) return 'rparen';
+    if (/^[【\[]$/.test(ch)) return 'lbrack';
+    if (/^[】\]]$/.test(ch)) return 'rbrack';
+    if (/^[~～]$/.test(ch)) return 'tilde';
+    return '';
+}
+
+function punctTokenToRegex(token) {
+    if (/^(?:\.{2,6}|…+|。{2,6})$/.test(token)) return '(?:…+|\\.{2,6}|。{2,6})';
+    if (/^(?:—+|--+|–+|-)$/.test(token)) return '(?:—+|--+|–+|-)';
+    if (/^[,，:：;；、]$/.test(token)) return '[,，:：;；、]';
+    if (/^["'“”‘’「」『』]$/.test(token)) return '["\'“”‘’「」『』]';
+    if (/^[!！]$/.test(token)) return '[!！]';
+    if (/^[?？]$/.test(token)) return '[?？]';
+    if (/^[。．.]$/.test(token)) return '[。．.]';
+    if (/^[（(]$/.test(token)) return '[（(]';
+    if (/^[）)]$/.test(token)) return '[）)]';
+    if (/^[【\[]$/.test(token)) return '[【\\[]';
+    if (/^[】\]]$/.test(token)) return '[】\\]]';
+    if (/^[~～]$/.test(token)) return '[~～]';
+    return escapeRegex(token);
+}
+
+// 策略 2a：易混标点等价类唯一匹配（全半角、，/：/；/、、「」/“”、……/...、——/-- 等）
+function findPunctNormalizedUnique(haystack, search) {
+    if (!search) return { status: 'none' };
+    const wsGap = search.includes('\n') ? '\\s*' : '[^\\S\\n]*';
+    const tokens = [];
+    let i = 0;
+    while (i < search.length) {
+        if (/\s/.test(search[i])) {
+            while (i < search.length && /\s/.test(search[i])) i++;
+            continue;
+        }
+        PUNCT_TOKEN_RE.lastIndex = i;
+        const m = PUNCT_TOKEN_RE.exec(search);
+        if (m && m.index === i) {
+            tokens.push(punctTokenToRegex(m[0]));
+            i += m[0].length;
+        } else {
+            const ch = String.fromCodePoint(search.codePointAt(i));
+            tokens.push(escapeRegex(ch));
+            i += ch.length;
+        }
+    }
+    if (tokens.length === 0) return { status: 'none' };
+    try {
+        const re = new RegExp(tokens.join(wsGap), 'g');
+        const hit = findUniqueByRegex(haystack, re);
+        if (hit.status === 'unique') {
+            const rawSlice = haystack.slice(hit.index, hit.index + hit.length);
+            if (!search.includes('\n') && rawSlice.includes('\n\n')) {
+                return { status: 'none' };
+            }
+        }
+        return hit;
+    } catch {
+        return { status: 'none' };
+    }
+}
+
+// 策略 2b：宽标点容错唯一匹配（兼容如 。↔， 互换或模型漏抄/多抄个别逗号，要求至少 6 个实义字）
+function findPunctBroadUnique(haystack, search) {
+    if (!search) return { status: 'none' };
+    const hasNewline = search.includes('\n');
+    const wsGap = hasNewline ? '\\s*' : '[^\\S\\n]*';
+
+    // 将 search 拆成 token：'punct' | 'ws' | 'char'
+    const rawTokens = [];
+    let i = 0;
+    while (i < search.length) {
+        if (/\s/.test(search[i])) {
+            while (i < search.length && /\s/.test(search[i])) i++;
+            rawTokens.push({ type: 'ws' });
+            continue;
+        }
+        PUNCT_TOKEN_RE.lastIndex = i;
+        const m = PUNCT_TOKEN_RE.exec(search);
+        if (m && m.index === i) {
+            rawTokens.push({ type: 'punct', value: m[0] });
+            i += m[0].length;
+        } else {
+            const ch = String.fromCodePoint(search.codePointAt(i));
+            rawTokens.push({ type: 'char', value: ch });
+            i += ch.length;
+        }
+    }
+
+    const firstCharIdx = rawTokens.findIndex((t) => t.type === 'char');
+    let lastCharIdx = -1;
+    for (let k = rawTokens.length - 1; k >= 0; k--) {
+        if (rawTokens[k].type === 'char') {
+            lastCharIdx = k;
+            break;
+        }
+    }
+    if (firstCharIdx === -1 || lastCharIdx === -1) return { status: 'none' };
+
+    const contentCharCount = rawTokens.filter((t) => t.type === 'char').length;
+    if (contentCharCount < 6) return { status: 'none' };
+
+    const edgePunctToOptionalRegex = (tok) => {
+        if (/^["'“”‘’「」『』]$/.test(tok)) return '["\'“”‘’「」『』]?';
+        if (/^(?:\.{2,6}|…+|。{2,6})$/.test(tok)) return '(?:…+|\\.{2,6}|。{2,6})?';
+        if (/^(?:—+|--+|–+|-)$/.test(tok)) return '(?:—+|--+|–+|-)?';
+        if (/^[（(【\[]$/.test(tok)) return '[（(【\\[]?';
+        if (/^[）)】\]]$/.test(tok)) return '[）)】\\]]?';
+        return '[,，。．.!！?？:：;；、~～]?';
+    };
+
+    const parts = [];
+    // 首部标点（保持引号/非引号类型隔离，避免吞掉前一句句末标点）
+    for (let k = 0; k < firstCharIdx; k++) {
+        if (rawTokens[k].type === 'punct') {
+            parts.push(edgePunctToOptionalRegex(rawTokens[k].value));
+            parts.push(wsGap);
+        }
+    }
+
+    // 主体：实义字精确匹配，中间标点/空白区宽容匹配
+    const punctGap = hasNewline ? '(?:\\s|[\\p{P}\\p{S}]){0,8}' : '(?:[^\\S\\n]|[\\p{P}\\p{S}]){0,6}';
+    const softOptGap = hasNewline ? '(?:\\s|[,，:：;；、—\\-–]){0,2}' : '(?:[^\\S\\n]|[,，:：;；、—\\-–]){0,2}';
+    let k = firstCharIdx;
+    while (k <= lastCharIdx) {
+        if (rawTokens[k].type === 'char') {
+            parts.push(escapeRegex(rawTokens[k].value));
+            if (k < lastCharIdx && rawTokens[k + 1].type === 'char') {
+                parts.push(softOptGap);
+            }
+            k++;
+        } else {
+            while (k <= lastCharIdx && rawTokens[k].type !== 'char') k++;
+            parts.push(punctGap);
+        }
+    }
+
+    // 尾部标点（按类型可选匹配，避免句号吞掉后续引号）
+    for (let t = lastCharIdx + 1; t < rawTokens.length; t++) {
+        if (rawTokens[t].type === 'punct') {
+            parts.push(wsGap);
+            parts.push(edgePunctToOptionalRegex(rawTokens[t].value));
+        }
+    }
+
+    try {
+        const re = new RegExp(parts.join(''), 'gu');
+        const hit = findUniqueByRegex(haystack, re);
+        if (hit.status !== 'unique') return hit;
+
+        const rawSlice = haystack.slice(hit.index, hit.index + hit.length);
+        if (!hasNewline && rawSlice.includes('\n\n')) return { status: 'none' };
+        if (Math.abs(rawSlice.length - search.length) > Math.max(4, Math.ceil(search.length * 0.25))) {
+            return { status: 'none' };
+        }
+        return hit;
+    } catch {
+        return { status: 'none' };
+    }
+}
+
+// 计算 search[0..m] 各边界在 rawSlice[0..n] 中的单调起止位置 startMap / endMap
+// 若 rawSlice 在边界 si 处存在 search 漏抄的额外字符（如逗号或省略号多出的点），
+// startMap[si] 指向额外字符之前，endMap[si] 指向额外字符之后。
+function buildRawBoundaryMap(search, rawSlice) {
+    const m = search.length;
+    const n = rawSlice.length;
+    const startMap = new Int32Array(m + 1);
+    const endMap = new Int32Array(m + 1);
+    startMap[0] = 0;
+    endMap[0] = 0;
+    startMap[m] = n;
+    endMap[m] = n;
+    if (m === 0) {
+        endMap[0] = n;
+        return { startMap, endMap };
+    }
+    if (n === 0) {
+        startMap.fill(0);
+        endMap.fill(0);
+        return { startMap, endMap };
+    }
+
+    // 尺寸超限保护：回退到按比例线性映射
+    if (m * n > 250000) {
+        for (let i = 1; i < m; i++) {
+            const p = Math.round((i * n) / m);
+            startMap[i] = p;
+            endMap[i] = p;
+        }
+        return { startMap, endMap };
+    }
+
+    const cols = n + 1;
+    const dp = new Float32Array((m + 1) * cols);
+    const dir = new Uint8Array((m + 1) * cols); // 1=diag(eq/sub), 2=up(del from search), 3=left(ins in raw)
+
+    const delCost = (ch) => (/\s/.test(ch) || SINGLE_PUNCT_RE.test(ch) ? 0.9 : 1.5);
+    const insCost = (ch) => (/\s/.test(ch) || SINGLE_PUNCT_RE.test(ch) ? 0.9 : 1.5);
+    const subCost = (a, b) => {
+        if (a === b) return 0;
+        const ga = getPunctGroupId(a);
+        const gb = getPunctGroupId(b);
+        if (ga && ga === gb) return 0.4;
+        const pa = /\s/.test(a) || SINGLE_PUNCT_RE.test(a);
+        const pb = /\s/.test(b) || SINGLE_PUNCT_RE.test(b);
+        if (pa && pb) return 0.8;
+        return 2.5;
+    };
+
+    for (let i = 1; i <= m; i++) {
+        dp[i * cols] = dp[(i - 1) * cols] + delCost(search[i - 1]);
+        dir[i * cols] = 2;
+    }
+    for (let j = 1; j <= n; j++) {
+        dp[j] = dp[j - 1] + insCost(rawSlice[j - 1]);
+        dir[j] = 3;
+    }
+
+    for (let i = 1; i <= m; i++) {
+        const a = search[i - 1];
+        const rowOff = i * cols;
+        const prevRowOff = (i - 1) * cols;
+        for (let j = 1; j <= n; j++) {
+            const b = rawSlice[j - 1];
+            const cDiag = dp[prevRowOff + (j - 1)] + subCost(a, b);
+            const cUp = dp[prevRowOff + j] + delCost(a);
+            const cLeft = dp[rowOff + (j - 1)] + insCost(b);
+
+            if (cDiag <= cUp && cDiag <= cLeft) {
+                dp[rowOff + j] = cDiag;
+                dir[rowOff + j] = 1;
+            } else if (cUp <= cLeft) {
+                dp[rowOff + j] = cUp;
+                dir[rowOff + j] = 2;
+            } else {
+                dp[rowOff + j] = cLeft;
+                dir[rowOff + j] = 3;
+            }
+        }
+    }
+
+    // 回溯对齐路径
+    const steps = [];
+    let i = m;
+    let j = n;
+    while (i > 0 || j > 0) {
+        const d = dir[i * cols + j];
+        if (d === 1) {
+            steps.push(1);
+            i--;
+            j--;
+        } else if (d === 2) {
+            steps.push(2);
+            i--;
+        } else {
+            steps.push(3);
+            j--;
+        }
+    }
+
+    let si = 0;
+    let ri = 0;
+    startMap[0] = 0;
+    endMap[0] = 0;
+    for (let k = steps.length - 1; k >= 0; k--) {
+        const st = steps[k];
+        if (st === 1) {
+            si++;
+            ri++;
+            startMap[si] = ri;
+            endMap[si] = ri;
+        } else if (st === 2) {
+            si++;
+            startMap[si] = ri;
+            endMap[si] = ri;
+        } else {
+            ri++;
+            endMap[si] = ri;
+        }
+    }
+    startMap[0] = 0;
+    endMap[m] = n;
+    return { startMap, endMap };
+}
+
+// 计算 search -> replace 的字符级编辑序列（先剥离公共前后缀以减小 DP 规模）
+function computeCharDiffOps(search, replace) {
+    const minLen = Math.min(search.length, replace.length);
+    let prefixLen = 0;
+    while (prefixLen < minLen && search[prefixLen] === replace[prefixLen]) {
+        prefixLen++;
+    }
+    let suffixLen = 0;
+    while (
+        suffixLen < (minLen - prefixLen) &&
+        search[search.length - 1 - suffixLen] === replace[replace.length - 1 - suffixLen]
+    ) {
+        suffixLen++;
+    }
+
+    const ops = [];
+    if (prefixLen > 0) {
+        ops.push({ type: 'equal', sStart: 0, sEnd: prefixLen });
+    }
+
+    const midSStart = prefixLen;
+    const midSEnd = search.length - suffixLen;
+    const midRStart = prefixLen;
+    const midREnd = replace.length - suffixLen;
+    const m = midSEnd - midSStart;
+    const n = midREnd - midRStart;
+
+    if (m === 0 && n > 0) {
+        ops.push({ type: 'insert', text: replace.slice(midRStart, midREnd) });
+    } else if (n === 0 && m > 0) {
+        ops.push({ type: 'delete', sStart: midSStart, sEnd: midSEnd });
+    } else if (m > 0 && n > 0) {
+        if (m * n > 250000) {
+            ops.push({ type: 'delete', sStart: midSStart, sEnd: midSEnd });
+            ops.push({ type: 'insert', text: replace.slice(midRStart, midREnd) });
+        } else {
+            // LCS 动态规划（只允许精确相等、删除、插入）
+            const cols = n + 1;
+            const dp = new Int32Array((m + 1) * cols);
+            for (let i = 1; i <= m; i++) {
+                const a = search[midSStart + i - 1];
+                const rowOff = i * cols;
+                const prevRowOff = (i - 1) * cols;
+                for (let j = 1; j <= n; j++) {
+                    if (a === replace[midRStart + j - 1]) {
+                        dp[rowOff + j] = dp[prevRowOff + (j - 1)] + 1;
+                    } else {
+                        const up = dp[prevRowOff + j];
+                        const left = dp[rowOff + (j - 1)];
+                        dp[rowOff + j] = up >= left ? up : left;
+                    }
+                }
+            }
+            const revOps = [];
+            let i = m;
+            let j = n;
+            while (i > 0 || j > 0) {
+                if (i > 0 && j > 0 && search[midSStart + i - 1] === replace[midRStart + j - 1]) {
+                    revOps.push({ type: 'equal', sStart: midSStart + i - 1, sEnd: midSStart + i });
+                    i--;
+                    j--;
+                } else if (j > 0 && (i === 0 || dp[i * cols + (j - 1)] >= dp[(i - 1) * cols + j])) {
+                    revOps.push({ type: 'insert', text: replace[midRStart + j - 1] });
+                    j--;
+                } else {
+                    revOps.push({ type: 'delete', sStart: midSStart + i - 1, sEnd: midSStart + i });
+                    i--;
+                }
+            }
+            for (let k = revOps.length - 1; k >= 0; k--) {
+                const op = revOps[k];
+                const prev = ops[ops.length - 1];
+                if (prev && prev.type === op.type) {
+                    if (op.type === 'insert') prev.text += op.text;
+                    else prev.sEnd = op.sEnd;
+                } else {
+                    ops.push(op);
+                }
+            }
+        }
+    }
+
+    if (suffixLen > 0) {
+        const sStart = search.length - suffixLen;
+        const prev = ops[ops.length - 1];
+        if (prev && prev.type === 'equal' && prev.sEnd === sStart) {
+            prev.sEnd = search.length;
+        } else {
+            ops.push({ type: 'equal', sStart, sEnd: search.length });
+        }
+    }
+
+    return ops;
+}
+
+// 将 search -> replace 的实际差异迁移到模糊命中的原文片段 rawSlice 上，
+// 未改动区间直接沿用 rawSlice 的真实字符，避免把模型抄错的标点写回正文。
+function applyDiffPreservingOriginal(rawSlice, search, replace) {
+    if (replace === '') return '';
+    if (rawSlice === search) return replace;
+
+    const { startMap, endMap } = buildRawBoundaryMap(search, rawSlice);
+    const ops = computeCharDiffOps(search, replace);
+
+    let out = '';
+    let rawCursor = 0;
+    for (const op of ops) {
+        if (op.type === 'equal') {
+            const targetEnd = endMap[op.sEnd];
+            if (targetEnd > rawCursor) {
+                out += rawSlice.slice(rawCursor, targetEnd);
+                rawCursor = targetEnd;
+            }
+        } else if (op.type === 'insert') {
+            out += op.text;
+        } else if (op.type === 'delete') {
+            // 仅跳过被删除部分本身，保留紧随其后但模型漏抄的原文标点（如逗号）；
+            // 若多出字符与被删末字属同组标点（如 ... 对比 …… 多出的点），则一并删除。
+            let skipTo = startMap[op.sEnd];
+            if (op.sEnd === search.length) {
+                skipTo = endMap[op.sEnd];
+            } else {
+                const lastDelGroup = op.sEnd > op.sStart ? getPunctGroupId(search[op.sEnd - 1]) : '';
+                while (skipTo < endMap[op.sEnd] && lastDelGroup && getPunctGroupId(rawSlice[skipTo]) === lastDelGroup) {
+                    skipTo++;
+                }
+            }
+            if (skipTo > rawCursor) rawCursor = skipTo;
+        }
+    }
+    return out;
+}
+
+// 统一的分层匹配入口（可同时用于原文与剥离排除标签后的 cleaned 文本）
+// 优先级：L1 精确 -> L2 宽松空白 -> L3 公共前后缀收缩 -> L4a 易混标点归一化 -> L4b 宽标点容错
+function matchEditOnText(haystack, searchCandidates, replace) {
+    // L1: 精确匹配
+    for (const cand of searchCandidates) {
+        const hit = findUniqueExact(haystack, cand);
+        if (hit.status === 'unique') {
+            return {
+                status: 'applied',
+                start: hit.index,
+                end: hit.index + hit.length,
+                replacement: replace,
+                matchedSearch: cand,
+            };
+        }
+        if (hit.status === 'ambiguous') {
+            return { status: 'ambiguous', matchedSearch: cand };
+        }
+    }
+
+    // L2: 宽松空白匹配
+    for (const cand of searchCandidates) {
+        const hit = looseFindUnique(haystack, cand);
+        if (hit.status === 'unique') {
+            return {
+                status: 'applied_loose',
+                start: hit.index,
+                end: hit.index + hit.length,
+                replacement: replace,
+                matchedSearch: cand,
+            };
+        }
+        if (hit.status === 'ambiguous') {
+            return { status: 'ambiguous', matchedSearch: cand };
+        }
+    }
+
+    // L3: 公共前后缀收缩（避开模型照抄长句远处写错的标点）
+    for (const cand of searchCandidates) {
+        const hit = findByDiffCoreShrinking(haystack, cand, replace);
+        if (hit.status === 'applied_shrunk') {
+            return hit;
+        }
+    }
+
+    // L4a: 易混标点等价类归一化匹配 + 保留原文标点
+    for (const cand of searchCandidates) {
+        const hit = findPunctNormalizedUnique(haystack, cand);
+        if (hit.status === 'unique') {
+            const rawSlice = haystack.slice(hit.index, hit.index + hit.length);
+            const preserved = applyDiffPreservingOriginal(rawSlice, cand, replace);
+            return {
+                status: 'applied_punct_fuzzy',
+                start: hit.index,
+                end: hit.index + hit.length,
+                replacement: preserved,
+                matchedSearch: cand,
+            };
+        }
+        if (hit.status === 'ambiguous') {
+            return { status: 'ambiguous', matchedSearch: cand };
+        }
+    }
+
+    // L4b: 宽标点容错匹配 + 保留原文标点（兜底跨类标点误抄或漏抄逗号）
+    for (const cand of searchCandidates) {
+        const hit = findPunctBroadUnique(haystack, cand);
+        if (hit.status === 'unique') {
+            const rawSlice = haystack.slice(hit.index, hit.index + hit.length);
+            const preserved = applyDiffPreservingOriginal(rawSlice, cand, replace);
+            return {
+                status: 'applied_punct_fuzzy',
+                start: hit.index,
+                end: hit.index + hit.length,
+                replacement: preserved,
+                matchedSearch: cand,
+            };
+        }
+        if (hit.status === 'ambiguous') {
+            return { status: 'ambiguous', matchedSearch: cand };
+        }
+    }
+
+    return { status: 'not_found' };
 }
 
 // 从标签字符串或模板中提取纯标签名（如 <repeat>$1</repeat> 或 repeat -> repeat）
@@ -727,117 +1411,103 @@ function applyEditBlocks(text, blocks, settings = null) {
     const details = [];
 
     for (const block of blocks) {
-        let { search, replace } = block;
+        const rawSearch = block.search;
+        let replace = block.replace;
         // 清理 replace 中可能残留的临时标记，避免污染最终正文
         replace = stripInjectedTags(replace, settings);
         // 清理中文标点前可能误带的多余空格（如 "词语 ，" -> "词语，"）
         replace = replace.replace(/\s+([，。！？；：、])/g, '$1');
 
-        let firstIdx = result.indexOf(search);
-
-        // 如果直接查找失败，尝试脱去大模型可能从提示词带入的临时标记
-        if (firstIdx === -1) {
-            const cleanSearch = stripInjectedTags(search, settings);
-            if (cleanSearch !== search) {
-                firstIdx = result.indexOf(cleanSearch);
-                if (firstIdx !== -1) {
-                    search = cleanSearch;
-                }
-            }
+        // 候选检索串：先用原始 <old>，再兜底脱去大模型可能从提示词带入的临时标记（如 <clichés>/<repeat>）
+        const searchCandidates = [rawSearch];
+        const strippedSearch = stripInjectedTags(rawSearch, settings);
+        if (strippedSearch && strippedSearch !== rawSearch) {
+            searchCandidates.push(strippedSearch);
         }
 
-        if (firstIdx === -1) {
-            let targetSearch = search;
-            let looseIdx = looseFind(result, targetSearch);
-            if (looseIdx.index === -1) {
-                const cleanSearch = stripInjectedTags(search, settings);
-                if (cleanSearch !== search) {
-                    looseIdx = looseFind(result, cleanSearch);
-                    if (looseIdx.index !== -1) {
-                        targetSearch = cleanSearch;
-                    }
-                }
-            }
+        // 先在当前正文上执行分层匹配（L1 精确 -> L2 宽松空白 -> L3 公共前后缀收缩 -> L4 标点归一化+保留原文标点）
+        const directMatch = matchEditOnText(result, searchCandidates, replace);
 
-            if (looseIdx.index === -1) {
-                // 启用标签穿透与坐标映射匹配（解决正文中途插入思考块/排除标签导致的断裂）
-                const tagPatterns = getExcludedBlockRegexes(settings);
-                const { cleaned, cleanToRaw, tagSpans } = buildCleanMap(result, tagPatterns);
+        if (directMatch.status === 'ambiguous') {
+            failed++;
+            details.push({ status: 'ambiguous', search: directMatch.matchedSearch || rawSearch, replace });
+            continue;
+        }
 
-                let mappedLoose = looseFind(cleaned, search);
-                let targetMappedSearch = search;
-                if (mappedLoose.index === -1) {
-                    const cleanSearch = stripInjectedTags(search, settings);
-                    if (cleanSearch !== search) {
-                        mappedLoose = looseFind(cleaned, cleanSearch);
-                        if (mappedLoose.index !== -1) {
-                            targetMappedSearch = cleanSearch;
-                        }
-                    }
-                }
+        if (directMatch.status !== 'not_found') {
+            result = result.slice(0, directMatch.start) + directMatch.replacement + result.slice(directMatch.end);
+            applied++;
+            details.push({
+                status: directMatch.status,
+                search: directMatch.matchedSearch || rawSearch,
+                replace: directMatch.replacement,
+            });
+            continue;
+        }
 
-                if (mappedLoose.index !== -1) {
-                    const cleanStart = mappedLoose.index;
-                    const cleanEnd = mappedLoose.index + mappedLoose.length;
-                    const rawStart = cleanToRaw[cleanStart];
-                    const rawEnd = cleanToRaw[cleanEnd];
+        // 兜底：启用标签穿透与坐标映射匹配（解决正文中途插入思考块/排除标签导致的断裂）
+        const tagPatterns = getExcludedBlockRegexes(settings);
+        const { cleaned, cleanToRaw, tagSpans } = buildCleanMap(result, tagPatterns);
 
-                    // 找出该匹配区间内被截断的排除块（如中途思考块）
-                    const caughtTags = tagSpans.filter((span) => span.start >= rawStart && span.end <= rawEnd);
+        if (tagSpans.length > 0) {
+            const mappedMatch = matchEditOnText(cleaned, searchCandidates, replace);
 
-                    let finalReplace = replace;
-                    if (caughtTags.length > 0) {
-                        // 按 cleanPos 降序排序，从后往前插入，确保前面的偏移不被破坏
-                        caughtTags.sort((a, b) => b.cleanPos - a.cleanPos);
-                        const cleanReplaceBase = finalReplace;
-                        for (const tag of caughtTags) {
-                            const ratio = (tag.cleanPos - cleanStart) / (cleanEnd - cleanStart);
-                            const targetPos = Math.round(cleanReplaceBase.length * Math.max(0, Math.min(1, ratio)));
-
-                            // 优先在 targetPos 附近的标点后断句插回
-                            const punctRegex = /[。！？；\n]/g;
-                            let bestIdx = -1;
-                            let bestDist = Infinity;
-                            let pm;
-                            while ((pm = punctRegex.exec(cleanReplaceBase)) !== null) {
-                                const splitPoint = pm.index + 1;
-                                const dist = Math.abs(splitPoint - targetPos);
-                                if (dist < bestDist) {
-                                    bestDist = dist;
-                                    bestIdx = splitPoint;
-                                }
-                            }
-                            const insertIdx = bestIdx !== -1 ? bestIdx : targetPos;
-                            finalReplace = finalReplace.slice(0, insertIdx) + tag.text + finalReplace.slice(insertIdx);
-                        }
-                    }
-
-                    result = result.slice(0, rawStart) + finalReplace + result.slice(rawEnd);
-                    applied++;
-                    details.push({ status: 'applied_tag_preserved', search: targetMappedSearch, replace: finalReplace });
-                    continue;
-                }
-
+            if (mappedMatch.status === 'ambiguous') {
                 failed++;
-                details.push({ status: 'not_found', search, replace });
+                details.push({ status: 'ambiguous', search: mappedMatch.matchedSearch || rawSearch, replace });
                 continue;
             }
-            result = result.slice(0, looseIdx.index) + replace + result.slice(looseIdx.index + looseIdx.length);
-            applied++;
-            details.push({ status: 'applied_loose', search: targetSearch, replace });
-            continue;
+
+            if (mappedMatch.status !== 'not_found') {
+                const cleanStart = mappedMatch.start;
+                const cleanEnd = mappedMatch.end;
+                const rawStart = cleanToRaw[cleanStart];
+                const rawEnd = cleanToRaw[cleanEnd];
+
+                // 找出该匹配区间内被截断的排除块（如中途思考块）
+                const caughtTags = tagSpans.filter((span) => span.start >= rawStart && span.end <= rawEnd);
+
+                let finalReplace = mappedMatch.replacement;
+                if (caughtTags.length > 0) {
+                    // 按 cleanPos 降序排序，从后往前插入，确保前面的偏移不被破坏
+                    caughtTags.sort((a, b) => b.cleanPos - a.cleanPos);
+                    const cleanReplaceBase = finalReplace;
+                    for (const tag of caughtTags) {
+                        const ratio = (tag.cleanPos - cleanStart) / Math.max(1, cleanEnd - cleanStart);
+                        const targetPos = Math.round(cleanReplaceBase.length * Math.max(0, Math.min(1, ratio)));
+
+                        // 优先在 targetPos 附近的标点后断句插回
+                        const punctRegex = /[。！？；\n]/g;
+                        let bestIdx = -1;
+                        let bestDist = Infinity;
+                        let pm;
+                        while ((pm = punctRegex.exec(cleanReplaceBase)) !== null) {
+                            const splitPoint = pm.index + 1;
+                            const dist = Math.abs(splitPoint - targetPos);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                bestIdx = splitPoint;
+                            }
+                        }
+                        const insertIdx = bestIdx !== -1 ? bestIdx : targetPos;
+                        finalReplace = finalReplace.slice(0, insertIdx) + tag.text + finalReplace.slice(insertIdx);
+                    }
+                }
+
+                result = result.slice(0, rawStart) + finalReplace + result.slice(rawEnd);
+                applied++;
+                details.push({
+                    status: 'applied_tag_preserved',
+                    matchMode: mappedMatch.status,
+                    search: mappedMatch.matchedSearch || rawSearch,
+                    replace: finalReplace,
+                });
+                continue;
+            }
         }
 
-        const lastIdx = result.lastIndexOf(search);
-        if (firstIdx !== lastIdx) {
-            failed++;
-            details.push({ status: 'ambiguous', search, replace });
-            continue;
-        }
-
-        result = result.slice(0, firstIdx) + replace + result.slice(firstIdx + search.length);
-        applied++;
-        details.push({ status: 'applied', search, replace });
+        failed++;
+        details.push({ status: 'not_found', search: rawSearch, replace });
     }
 
     return { result, applied, failed, details };
