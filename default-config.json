@@ -64,6 +64,40 @@
                 "role": "user",
                 "content": "【待处理正文】\n{{mes}}"
             }
+        ],
+        "translateEnabled": false,
+        "translateAutoMode": false,
+        "translateProfileId": "",
+        "translateModel": "",
+        "translatePromptPostProcessing": "inherit",
+        "translateReasoningEffort": "inherit",
+        "translateTemperature": "",
+        "translateTopP": "",
+        "translateMaxTokens": "",
+        "translateExtractEnabled": true,
+        "translateExtractTags": "story",
+        "translateExcludeEnabled": true,
+        "translateExcludeTags": "thinking, observation",
+        "translatePurgeEnabled": false,
+        "translatePurgeRules": [
+            {
+                "start": "<!--",
+                "end": "-->"
+            }
+        ],
+        "translateInsertPosition": "after",
+        "translateInsertAnchor": "</story>",
+        "translateWrapTag": "zh",
+        "translatePrevMesRounds": 1,
+        "translatePrompts": [
+            {
+                "role": "system",
+                "content": "你是一位优秀的中文文学译者，负责将外文小说片段忠实、自然地翻译为现代汉语。\n\n【翻译原则】\n1. 信实无损：逐段完整传达原文的情节、动作、细节、情绪强度与叙事节奏；严禁擅自扩写、删改剧情或自行升华抒情。\n2. 保留原作风味：忠实保留原文的叙述人格、幽默感、反讽、吐槽与人物语气（如轻快俏皮的口吻不要擅自洗成沉闷严肃腔）。\n3. 消除生硬翻译腔：\n   - 转化为自然流畅的现代汉语语序，避免“……这一点”“以一种……的……”等欧化/日式长定语结构；\n   - 对话贴合自然中文口语，去掉多余的日式句尾助词堆砌（如滥用“哦、啦、呐、呢”）；\n   - 惯用语与熟语按语境准确意译，不字面硬翻（如「拍子抜け」依语境译为“让人泄气/哭笑不得的松弛”，而非“大失所望”）；\n   - 遇到偶尔残留的异域器物或习惯称呼，结合故事背景与前文译名自然处理，保持人名、称呼、人称前后一致。\n4. 避开中文网文八股：\n   - 优先用准确克制的现代汉语表达，避免滑入中文网文套词（如将「瞳」译作“眼睛/目光”而非“眼眸”，避免滥用“猛地、骤然、僵在原地、好整以暇、嘴角勾起、白皙”等词）；\n   - 若下方提供了近期高频八股或重复词提醒，本次翻译请主动避开这些词，换用更贴切的近义表达。\n\n【输出要求】\n- 只输出翻译后的纯中文正文（若原文包含时间栏或标题行，按原格式保留）。\n- 不要输出任何解释、说明、注释或多余标签。"
+            },
+            {
+                "role": "user",
+                "content": "【前文译文参考（供对齐人名、称呼与语气，无需重复翻译）】\n{{prev_mes}}\n\n{{decliche_words}}\n\n【待翻译原文】\n{{mes}}"
+            }
         ]
     }
 }

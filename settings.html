@@ -17,6 +17,7 @@
                 <div class="dc-tab active" data-tab="general"><i class="fa-solid fa-gear"></i> 常规</div>
                 <div class="dc-tab" data-tab="connection"><i class="fa-solid fa-plug"></i> 连接 / 模型</div>
                 <div class="dc-tab" data-tab="prompts"><i class="fa-solid fa-wand-magic-sparkles"></i> 提示词</div>
+                <div class="dc-tab" data-tab="translate"><i class="fa-solid fa-language"></i> 自动翻译</div>
             </div>
 
             <!-- ============ TAB: 常规 ============ -->
@@ -432,6 +433,244 @@
                 </div>
             </div>
 
+            <!-- ============ TAB: 自动翻译 ============ -->
+            <div class="dc-tab-panel" data-panel="translate">
+                <div class="dc-card">
+                    <label class="dc-switch">
+                        <input type="checkbox" id="decliche_translate_enabled">
+                        <span class="dc-switch-track"></span>
+                        <span class="dc-switch-label">
+                            <b>启用自动翻译功能</b>
+                            <small>独立于去八股开关。开启后每条 AI 消息会出现独立的「翻译 / 重译」按钮</small>
+                        </span>
+                    </label>
+                    <label class="dc-switch">
+                        <input type="checkbox" id="decliche_translate_auto_mode">
+                        <span class="dc-switch-track"></span>
+                        <span class="dc-switch-label">
+                            <b>自动翻译模式</b>
+                            <small>AI 回复生成后自动翻译并插入译文；若同时开启「自动去八股」，插入完成后将继续对译文触发八股检测与优化</small>
+                        </span>
+                    </label>
+                </div>
+
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="translate_insert">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-code-merge"></i> 译文插入设置</div>
+                        </div>
+                        <span class="dc-title-actions">
+                            <span class="dc-help" title="将翻译结果插入到消息原文中（不替换原文）。&#10;若未找到指定锚点，扩展会跳过插入、保留翻译结果并在消息栏显示「重新插入译文」按钮，手动补全标签后点击即可直接写入。">
+                                <i class="fa-solid fa-circle-question"></i>
+                            </span>
+                        </span>
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
+                        </div>
+                    </div>
+                    <div class="dc-card-body">
+                        <div class="dc-field">
+                            <label>插入位置</label>
+                            <select id="decliche_translate_insert_position" class="text_pole">
+                                <option value="after">插入到指定锚点之后（推荐，如 &lt;/story&gt; 后面）</option>
+                                <option value="before">插入到指定锚点之前</option>
+                                <option value="end">追加到消息末尾</option>
+                            </select>
+                        </div>
+                        <div id="decliche_translate_anchor_field" class="dc-field">
+                            <label>插入锚点</label>
+                            <input type="text" id="decliche_translate_insert_anchor" class="text_pole"
+                                placeholder="例如：&lt;/story&gt;">
+                            <small class="dc-hint">精确匹配原文中的最后一个该标记。若某轮缺失该锚点，将弹窗跳过并暂存译文，手动补全标签后点击消息栏「重新插入」即可写入。</small>
+                        </div>
+                        <div class="dc-field">
+                            <label>译文包裹标签 <small>(可选，留空则裸插不包裹)</small></label>
+                            <input type="text" id="decliche_translate_wrap_tag" class="text_pole"
+                                placeholder="例如：zh（将插入 &lt;zh&gt;...&lt;/zh&gt;）">
+                            <small class="dc-hint">填标签名（如 <code>zh</code>）。带包裹标签时：重译会自动原地覆盖旧译文；去八股面板把提取标签设为 <code>zh</code> 即可只检只改译文。</small>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="translate_connection">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-plug"></i> 连接 / 模型与采样参数（留空复用主配置）</div>
+                        </div>
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
+                        </div>
+                    </div>
+                    <div class="dc-card-body">
+                        <div class="dc-field">
+                            <label>翻译连接配置 (Connection Profile)</label>
+                            <div class="dc-row">
+                                <select id="decliche_translate_profile" class="text_pole dc-grow"></select>
+                                <div id="decliche_translate_refresh_profiles" class="dc-icon-btn" title="刷新连接配置列表">
+                                    <i class="fa-solid fa-rotate"></i>
+                                </div>
+                            </div>
+                            <small class="dc-hint">留空则复用「连接 / 模型」Tab 中选择的连接配置。</small>
+                        </div>
+                        <div class="dc-field">
+                            <label>翻译模型 (Model)</label>
+                            <div class="dc-row">
+                                <input id="decliche_translate_model" class="text_pole dc-grow" list="decliche_translate_model_list"
+                                    placeholder="留空 = 复用主模型或所选配置自带模型" autocomplete="off">
+                                <datalist id="decliche_translate_model_list"></datalist>
+                                <div id="decliche_translate_fetch_models" class="dc-icon-btn" title="拉取可用模型列表">
+                                    <i class="fa-solid fa-cloud-arrow-down"></i>
+                                </div>
+                            </div>
+                            <small class="dc-hint">可指定快速模型（如 4H / Flash）；留空则沿用连接配置模型或主模型。</small>
+                        </div>
+                        <div class="dc-field">
+                            <label>提示词后处理 (Prompt Post-Processing)</label>
+                            <select id="decliche_translate_prompt_post_processing" class="text_pole">
+                                <option value="inherit">复用主「连接 / 模型」设置</option>
+                                <option value="default">跟随连接配置 (默认)</option>
+                                <option value="none">无 (None)</option>
+                                <optgroup label="无工具 (No Tools)">
+                                    <option value="merge">合并连续角色 (Merge)</option>
+                                    <option value="semi">半严格：角色交替 (Semi-strict)</option>
+                                    <option value="strict">严格：强制角色交替、用户最先 (Strict)</option>
+                                    <option value="single">单用户消息 (Single user message)</option>
+                                </optgroup>
+                                <optgroup label="带工具 (With Tools)">
+                                    <option value="merge_tools">合并连续角色 (Merge with tools)</option>
+                                    <option value="semi_tools">半严格：角色交替 (Semi-strict with tools)</option>
+                                    <option value="strict_tools">严格：强制角色交替、用户最先 (Strict with tools)</option>
+                                </optgroup>
+                            </select>
+                        </div>
+                        <div class="dc-field">
+                            <label>思考强度 (Reasoning Effort)</label>
+                            <select id="decliche_translate_reasoning_effort" class="text_pole">
+                                <option value="inherit">复用主「连接 / 模型」设置</option>
+                                <option value="default">跟随连接配置 (默认)</option>
+                                <option value="auto">自动 (Auto)</option>
+                                <option value="min">极低 (Minimum)</option>
+                                <option value="low">低 (Low)</option>
+                                <option value="medium">中 (Medium)</option>
+                                <option value="high">高 (High)</option>
+                                <option value="max">极高 (Maximum)</option>
+                            </select>
+                        </div>
+                        <div class="dc-grid3">
+                            <div class="dc-field">
+                                <label>温度 <small>(留空复用)</small></label>
+                                <input type="number" id="decliche_translate_temperature" class="text_pole" min="0" max="2" step="0.05" placeholder="复用常规">
+                            </div>
+                            <div class="dc-field">
+                                <label>Top P <small>(留空复用)</small></label>
+                                <input type="number" id="decliche_translate_top_p" class="text_pole" min="0" max="1" step="0.05" placeholder="复用常规">
+                            </div>
+                            <div class="dc-field">
+                                <label>最大 Tokens <small>(留空复用)</small></label>
+                                <input type="number" id="decliche_translate_max_tokens" class="text_pole" min="256" max="65536" step="256" placeholder="复用常规">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="translate_extract">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-filter"></i> 翻译正文提取范围（独立于去八股）</div>
+                        </div>
+                        <span class="dc-title-actions">
+                            <span class="dc-help" title="控制翻译提示词中 {{mes}} 实际提取 AI 回复的哪一部分。&#10;重译时会自动排除「译文包裹标签」自身，防止把旧译文重新送去翻译。">
+                                <i class="fa-solid fa-circle-question"></i>
+                            </span>
+                        </span>
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
+                        </div>
+                    </div>
+                    <div class="dc-card-body">
+                        <label class="dc-switch">
+                            <input type="checkbox" id="decliche_translate_extract_enabled">
+                            <span class="dc-switch-track"></span>
+                            <span class="dc-switch-label">
+                                <b>提取模式</b>
+                                <small>只把指定标签闭合内的文本作为待翻译 {{mes}}（如 &lt;story&gt;…&lt;/story&gt;）</small>
+                            </span>
+                        </label>
+                        <div class="dc-field">
+                            <label>提取标签</label>
+                            <input type="text" id="decliche_translate_extract_tags" class="text_pole"
+                                placeholder="例如：story">
+                            <small class="dc-hint">填标签名，可多个（逗号/空格分隔）。只取这些标签内的文本交给翻译模型。</small>
+                        </div>
+                        <label class="dc-switch">
+                            <input type="checkbox" id="decliche_translate_exclude_enabled">
+                            <span class="dc-switch-track"></span>
+                            <span class="dc-switch-label">
+                                <b>排除模式</b>
+                                <small>去掉指定标签闭合内的文本，其余保留作为待翻译 {{mes}}</small>
+                            </span>
+                        </label>
+                        <div class="dc-field">
+                            <label>排除标签</label>
+                            <input type="text" id="decliche_translate_exclude_tags" class="text_pole"
+                                placeholder="例如：thinking, observation">
+                            <small class="dc-hint">译文包裹标签（如 <code>zh</code>）会在重译时自动排除，无需重复填写。</small>
+                        </div>
+                        <label class="dc-switch">
+                            <input type="checkbox" id="decliche_translate_purge_enabled">
+                            <span class="dc-switch-track"></span>
+                            <span class="dc-switch-label">
+                                <b>符号对净化</b>
+                                <small>删除起止符号之间的内容（含符号），如 &lt;!--注释--&gt;。在排除/提取之后执行</small>
+                            </span>
+                        </label>
+                        <div id="decliche_translate_purge_fields" class="dc-purge-container">
+                            <div id="decliche_translate_purge_list" class="dc-purge-list"></div>
+                            <div id="decliche_translate_add_purge" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                <i class="fa-solid fa-plus"></i> 添加符号对
+                            </div>
+                        </div>
+                        <div class="dc-field">
+                            <label>前文译文参考轮数 (<code>{{prev_mes}}</code>)</label>
+                            <input type="number" id="decliche_translate_prev_mes_rounds" class="text_pole" min="0" max="20" step="1" value="1">
+                            <small class="dc-hint">抓取前 n 轮 AI 回复中的译文块（优先取译文包裹标签内文本，无则回退原文），供对齐人名、称呼与语气（0 为关闭）。</small>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="translate_prompts">
+                    <div class="dc-card-head">
+                        <div class="dc-card-head-left">
+                            <div class="dc-card-title"><i class="fa-solid fa-wand-magic-sparkles"></i> 翻译提示词设计器</div>
+                            <span class="dc-card-badge dc-translate-prompt-count-badge"></span>
+                        </div>
+                        <span class="dc-title-actions">
+                            <span class="dc-help" title="按顺序发送给翻译模型的消息列表。模型输出中的 &lt;think&gt;/&lt;thinking&gt; 将被自动剥离。&#10;可用占位符：{{mes}}（待翻译原文）、{{prev_mes}}（前文译文参考）、{{decliche_words}}（近期命中的八股与重复词提醒）。">
+                                <i class="fa-solid fa-circle-question"></i>
+                            </span>
+                        </span>
+                        <div class="dc-card-collapse-btn" title="折叠/展开卡片">
+                            <i class="fa-solid fa-chevron-down dc-card-chevron"></i>
+                        </div>
+                    </div>
+                    <div class="dc-card-body">
+                        <div class="dc-row dc-prompt-toolbar">
+                            <div id="decliche_translate_add_prompt" class="dc-btn dc-btn-primary">
+                                <i class="fa-solid fa-plus"></i> 添加消息
+                            </div>
+                            <div id="decliche_translate_toggle_all_prompts" class="dc-btn dc-btn-ghost">
+                                <i class="fa-solid fa-angles-up-down"></i> 全部折叠 / 展开
+                            </div>
+                            <div id="decliche_translate_reset_prompts" class="dc-btn dc-btn-ghost">
+                                <i class="fa-solid fa-arrow-rotate-left"></i> 恢复默认
+                            </div>
+                        </div>
+                        <div id="decliche_translate_prompt_list" class="dc-prompt-list"></div>
+                        <small class="dc-hint">至少有一条消息须包含 <code>{{mes}}</code>。支持 <code>{{prev_mes}}</code>（前文译文）与 <code>{{decliche_words}}</code>（近期八股/重复词提醒）。输出中的 <code>&lt;think&gt;</code> / <code>&lt;thinking&gt;</code> 会自动剥离。</small>
+                    </div>
+                </div>
+            </div>
+
             </div>
         </div>
     </div>
@@ -453,6 +692,7 @@
             <span class="dc-spacer"></span>
             <span class="dc-mes-flag" title="该消息包含 {{mes}} 正文占位符">{{mes}}</span>
             <span class="dc-prev-mes-flag dc-hidden" title="该消息包含 {{prev_mes}} 前文参考占位符">{{prev_mes}}</span>
+            <span class="dc-words-flag dc-hidden" title="该消息包含 {{decliche_words}} 近期八股/重复词提醒占位符">{{decliche_words}}</span>
             <div class="dc-prompt-ctrls">
                 <div class="dc-mini-btn dc-move-top-prompt" title="置顶"><i class="fa-solid fa-angles-up"></i></div>
                 <div class="dc-mini-btn dc-move-up" title="上移"><i class="fa-solid fa-arrow-up"></i></div>

@@ -28,6 +28,7 @@
 /* ---------- TAB 导航 ---------- */
 #decliche_settings .dc-tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: 4px;
     border-bottom: 1px solid var(--dc-border);
     margin-bottom: 2px;
@@ -37,7 +38,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 8px 14px;
+    padding: 8px 11px;
     cursor: pointer;
     font-size: 0.85em;
     font-weight: 600;
@@ -717,6 +718,16 @@
     opacity: 0.9;
 }
 
+#decliche_settings .dc-words-flag {
+    font-size: 0.72em;
+    font-family: var(--monoFontFamily, monospace);
+    background: #d97706;
+    color: #fff;
+    padding: 2px 6px;
+    border-radius: 4px;
+    opacity: 0.9;
+}
+
 #decliche_settings .dc-prompt-ctrls,
 #decliche_settings .dc-item-ctrls {
     display: flex;
@@ -849,16 +860,30 @@
     border-radius: 8px;
 }
 
-/* ====================== 消息上的去八股按钮 ====================== */
-.decliche_mes_button {
+/* ====================== 消息上的去八股 / 翻译 / 重新插入按钮 ====================== */
+.decliche_mes_button,
+.decliche_translate_button,
+.decliche_reinsert_button {
     cursor: pointer;
 }
 
-.decliche_mes_button.decliche_busy {
+.decliche_mes_button.decliche_busy,
+.decliche_translate_button.decliche_busy {
     opacity: 0.6;
     cursor: progress;
 }
 
-.decliche_mes_button:hover {
+.decliche_mes_button:hover,
+.decliche_translate_button:hover {
     color: var(--SmartThemeQuoteColor, gold);
+}
+
+.decliche_reinsert_button {
+    color: #f59e0b !important;
+    opacity: 1 !important;
+}
+
+.decliche_reinsert_button:hover {
+    color: #fbbf24 !important;
+    transform: scale(1.1);
 }

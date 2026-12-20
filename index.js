@@ -142,6 +142,39 @@ const DEFAULT_PROMPTS = [
     },
 ];
 
+const DEFAULT_TRANSLATE_PROMPTS = [
+    {
+        role: 'system',
+        content: `你是一位优秀的中文文学译者，负责将外文小说片段忠实、自然地翻译为现代汉语。
+
+【翻译原则】
+1. 信实无损：逐段完整传达原文的情节、动作、细节、情绪强度与叙事节奏；严禁擅自扩写、删改剧情或自行升华抒情。
+2. 保留原作风味：忠实保留原文的叙述人格、幽默感、反讽、吐槽与人物语气（如轻快俏皮的口吻不要擅自洗成沉闷严肃腔）。
+3. 消除生硬翻译腔：
+   - 转化为自然流畅的现代汉语语序，避免“……这一点”“以一种……的……”等欧化/日式长定语结构；
+   - 对话贴合自然中文口语，去掉多余的日式句尾助词堆砌（如滥用“哦、啦、呐、呢”）；
+   - 惯用语与熟语按语境准确意译，不字面硬翻（如「拍子抜け」依语境译为“让人泄气/哭笑不得的松弛”，而非“大失所望”）；
+   - 遇到偶尔残留的异域器物或习惯称呼，结合故事背景与前文译名自然处理，保持人名、称呼、人称前后一致。
+4. 避开中文网文八股：
+   - 优先用准确克制的现代汉语表达，避免滑入中文网文套词（如将「瞳」译作“眼睛/目光”而非“眼眸”，避免滥用“猛地、骤然、僵在原地、好整以暇、嘴角勾起、白皙”等词）；
+   - 若下方提供了近期高频八股或重复词提醒，本次翻译请主动避开这些词，换用更贴切的近义表达。
+
+【输出要求】
+- 只输出翻译后的纯中文正文（若原文包含时间栏或标题行，按原格式保留）。
+- 不要输出任何解释、说明、注释或多余标签。`,
+    },
+    {
+        role: 'user',
+        content: `【前文译文参考（供对齐人名、称呼与语气，无需重复翻译）】
+{{prev_mes}}
+
+{{decliche_words}}
+
+【待翻译原文】
+{{mes}}`,
+    },
+];
+
 const defaultSettings = {
     enabled: false,
     autoMode: false,
@@ -180,6 +213,29 @@ const defaultSettings = {
     repeatInjectCacheRegexRounds: 2,
     repeatInjectCacheTemplate: DEFAULT_CACHE_TEMPLATE,
     repeatRules: [structuredClone(DEFAULT_REPEAT_RULE)],
+    // ==================== 自动翻译模式（独立于去八股） ====================
+    translateEnabled: false,
+    translateAutoMode: false,
+    translateProfileId: '',
+    translateModel: '',
+    translatePromptPostProcessing: 'inherit',
+    translateReasoningEffort: 'inherit',
+    translateTemperature: '',
+    translateTopP: '',
+    translateMaxTokens: '',
+    translateExtractEnabled: true,
+    translateExtractTags: 'story',
+    translateExcludeEnabled: true,
+    translateExcludeTags: 'thinking, observation',
+    translatePurgeEnabled: false,
+    translatePurgeRules: [
+        { start: '<!--', end: '-->' },
+    ],
+    translateInsertPosition: 'after', // 'after' | 'before' | 'end'
+    translateInsertAnchor: '</story>',
+    translateWrapTag: 'zh',
+    translatePrevMesRounds: 1,
+    translatePrompts: structuredClone(DEFAULT_TRANSLATE_PROMPTS),
     // 最近一次导出的配置快照（备份）。点"恢复上次导出"即从此还原。
     // 浏览器无法写入扩展文件夹，所以备份持久化在扩展设置里（随 ST 设置保存）。
     lastExport: null,
@@ -194,6 +250,13 @@ const CONFIG_KEYS = [
     'regexEnabled', 'regexRules',
     'prevMesRounds', 'repeatEnabled', 'repeatTag', 'repeatInjectEnabled', 'repeatInjectTag', 'repeatInjectCacheMode', 'repeatInjectCacheRegexRounds', 'repeatInjectCacheTemplate', 'repeatRules',
     'prompts',
+    'translateEnabled', 'translateAutoMode',
+    'translateProfileId', 'translateModel', 'translatePromptPostProcessing', 'translateReasoningEffort',
+    'translateTemperature', 'translateTopP', 'translateMaxTokens',
+    'translateExtractEnabled', 'translateExtractTags', 'translateExcludeEnabled', 'translateExcludeTags',
+    'translatePurgeEnabled', 'translatePurgeRules',
+    'translateInsertPosition', 'translateInsertAnchor', 'translateWrapTag',
+    'translatePrevMesRounds', 'translatePrompts',
 ];
 
 // 出厂默认配置：优先取扩展文件夹里的 default-config.json（我后续改提示词只需改它），
@@ -320,6 +383,36 @@ function getSettings() {
     if (s.maxRetries === undefined) {
         s.maxRetries = 0;
     }
+    // 自动翻译配置平滑兼容
+    s.translateEnabled = Boolean(s.translateEnabled);
+    s.translateAutoMode = Boolean(s.translateAutoMode);
+    if (typeof s.translateProfileId !== 'string') s.translateProfileId = '';
+    if (typeof s.translateModel !== 'string') s.translateModel = '';
+    if (typeof s.translatePromptPostProcessing !== 'string') s.translatePromptPostProcessing = 'inherit';
+    if (typeof s.translateReasoningEffort !== 'string') s.translateReasoningEffort = 'inherit';
+    if (s.translateTemperature === undefined || s.translateTemperature === null) s.translateTemperature = '';
+    if (s.translateTopP === undefined || s.translateTopP === null) s.translateTopP = '';
+    if (s.translateMaxTokens === undefined || s.translateMaxTokens === null) s.translateMaxTokens = '';
+    s.translateExtractEnabled = Boolean(s.translateExtractEnabled);
+    if (typeof s.translateExtractTags !== 'string') s.translateExtractTags = 'story';
+    s.translateExcludeEnabled = Boolean(s.translateExcludeEnabled);
+    if (typeof s.translateExcludeTags !== 'string') s.translateExcludeTags = 'thinking, observation';
+    s.translatePurgeEnabled = Boolean(s.translatePurgeEnabled);
+    if (!Array.isArray(s.translatePurgeRules) || s.translatePurgeRules.length === 0) {
+        s.translatePurgeRules = [{ start: '<!--', end: '-->' }];
+    }
+    if (!['after', 'before', 'end'].includes(s.translateInsertPosition)) {
+        s.translateInsertPosition = 'after';
+    }
+    if (typeof s.translateInsertAnchor !== 'string') s.translateInsertAnchor = '</story>';
+    if (typeof s.translateWrapTag !== 'string') s.translateWrapTag = 'zh';
+    {
+        const rawTrPrev = Number(s.translatePrevMesRounds);
+        s.translatePrevMesRounds = Number.isInteger(rawTrPrev) && rawTrPrev >= 0 ? Math.min(rawTrPrev, 20) : 1;
+    }
+    if (!Array.isArray(s.translatePrompts) || s.translatePrompts.length === 0) {
+        s.translatePrompts = structuredClone(DEFAULT_TRANSLATE_PROMPTS);
+    }
     return s;
 }
 
@@ -442,6 +535,58 @@ function applyImportedConfig(settings, raw) {
         topP: (v) => (Number.isFinite(Number(v)) ? Number(v) : settings.topP),
         maxTokens: (v) => (Number.isInteger(Number(v)) ? Number(v) : settings.maxTokens),
         prompts: (v) => {
+            if (!Array.isArray(v)) return null;
+            const cleaned = v
+                .filter((p) => p && typeof p === 'object' && typeof p.content === 'string')
+                .map((p) => ({
+                    role: ['system', 'user', 'assistant'].includes(p.role) ? p.role : 'user',
+                    content: String(p.content),
+                }));
+            return cleaned.length > 0 ? cleaned : null;
+        },
+        translateEnabled: (v) => Boolean(v),
+        translateAutoMode: (v) => Boolean(v),
+        translateProfileId: (v) => String(v ?? ''),
+        translateModel: (v) => String(v ?? ''),
+        translatePromptPostProcessing: (v) => String(v ?? 'inherit'),
+        translateReasoningEffort: (v) => String(v ?? 'inherit'),
+        translateTemperature: (v) => {
+            if (v === '' || v === null || v === undefined) return '';
+            const n = Number(v);
+            return Number.isFinite(n) ? n : '';
+        },
+        translateTopP: (v) => {
+            if (v === '' || v === null || v === undefined) return '';
+            const n = Number(v);
+            return Number.isFinite(n) ? n : '';
+        },
+        translateMaxTokens: (v) => {
+            if (v === '' || v === null || v === undefined) return '';
+            const n = Number(v);
+            return Number.isInteger(n) && n > 0 ? n : '';
+        },
+        translateExtractEnabled: (v) => Boolean(v),
+        translateExtractTags: (v) => String(v ?? ''),
+        translateExcludeEnabled: (v) => Boolean(v),
+        translateExcludeTags: (v) => String(v ?? ''),
+        translatePurgeEnabled: (v) => Boolean(v),
+        translatePurgeRules: (v) => {
+            if (!Array.isArray(v)) return null;
+            return v
+                .filter((r) => r && typeof r === 'object')
+                .map((r) => ({
+                    start: String(r.start ?? ''),
+                    end: String(r.end ?? ''),
+                }));
+        },
+        translateInsertPosition: (v) => (['after', 'before', 'end'].includes(v) ? v : 'after'),
+        translateInsertAnchor: (v) => String(v ?? '</story>'),
+        translateWrapTag: (v) => String(v ?? ''),
+        translatePrevMesRounds: (v) => {
+            const n = Number(v);
+            return Number.isInteger(n) && n >= 0 ? Math.min(n, 20) : 1;
+        },
+        translatePrompts: (v) => {
             if (!Array.isArray(v)) return null;
             const cleaned = v
                 .filter((p) => p && typeof p === 'object' && typeof p.content === 'string')
@@ -2474,6 +2619,24 @@ function registerDeclicheWordsMacro() {
 }
 
 /**
+ * 获取缓存优化模式扫描用的原始聊天记录（未经 promptOnly 正则裁剪）。
+ * SillyTavern 会在 runGenerationInterceptors 之前先对 coreChat 执行 promptOnly 正则，
+ * 若用户配置了"不发送中文"等正则隐藏 <zh>，直接扫描 coreChat 会导致译文八股检测为空。
+ * 缓存优化模式本身不修改发往主 API 的 coreChat，直接读原始 chat 即可与预览结果保持一致。
+ */
+function getRawChatForCacheMode(fallbackChat, type) {
+    const liveChat = getContext()?.chat;
+    if (!Array.isArray(liveChat) || liveChat.length === 0) {
+        return fallbackChat;
+    }
+    const rawChat = liveChat.filter((x) => x && !x.is_system);
+    if (type === 'swipe' && rawChat.length > 0) {
+        rawChat.pop();
+    }
+    return rawChat;
+}
+
+/**
  * SillyTavern generation interceptor entry point declared in manifest.json.
  */
 async function declicheGenerateInterceptor(chat, _contextSize, _abort, type) {
@@ -2484,7 +2647,8 @@ async function declicheGenerateInterceptor(chat, _contextSize, _abort, type) {
     if (!settings.enabled || !settings.repeatInjectEnabled) return;
 
     if (settings.repeatInjectCacheMode) {
-        const computed = buildDeclicheWordsMacroContent(chat, settings);
+        const scanChat = getRawChatForCacheMode(chat, type);
+        const computed = buildDeclicheWordsMacroContent(scanChat, settings);
         activeGenMacroSnapshot = { active: true, value: computed.text };
         if (computed.text) {
             console.log(`${LOG} 缓存优化模式已更新 {{decliche_words}}：八股 ${computed.cliches.length} 项，重复词 ${computed.repeats.length} 项。`);
@@ -2690,8 +2854,7 @@ async function declicheMessageInner(messageId) {
         totalFailed += failed;
         if (isRetry) retriesRun = pass;
 
-        message.mes = result;
-        updateMessageBlock(messageId, message);
+        commitMessageText(messageId, message, result);
         await saveChatConditional();
 
         // 检查是否开启了循环优化
@@ -2730,28 +2893,436 @@ async function declicheMessageInner(messageId) {
 }
 
 // ===========================================================================
+// 自动翻译调用与插入引擎（独立于去八股，支持锚点插入与暂存重插）
+// ===========================================================================
+
+// 锚点缺失时暂存翻译结果：messageId -> { translatedBody, anchor, position, wrapTag, pendingAutoDecliche, timestamp }
+const pendingTranslations = new Map();
+
+function normalizeWrapTagName(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    return raw.trim().replace(/^<\/?/, '').replace(/\/?>$/, '').trim();
+}
+
+function commitMessageText(messageId, message, newText) {
+    message.mes = newText;
+    if (Array.isArray(message.swipes) && Number.isInteger(message.swipe_id)
+        && message.swipe_id >= 0 && message.swipe_id < message.swipes.length) {
+        message.swipes[message.swipe_id] = newText;
+    }
+    updateMessageBlock(messageId, message);
+    const block = document.querySelector(`#chat .mes[mesid="${messageId}"]`);
+    if (block) addButtonToMessage(block);
+}
+
+function buildTranslateSourceSettings(settings) {
+    const wrapTag = normalizeWrapTagName(settings.translateWrapTag);
+    const rawExclude = settings.translateExcludeEnabled ? parseTagList(settings.translateExcludeTags) : [];
+    const excludeSet = new Set(rawExclude.map((t) => t.toLowerCase()));
+    const excludeList = [...rawExclude];
+    // 重译时自动排除译文包裹标签自身，避免把旧译文混入待翻译原文
+    if (wrapTag && !excludeSet.has(wrapTag.toLowerCase())) {
+        excludeList.push(wrapTag);
+    }
+    return {
+        extractEnabled: Boolean(settings.translateExtractEnabled),
+        extractTags: settings.translateExtractTags || '',
+        excludeEnabled: excludeList.length > 0,
+        excludeTags: excludeList.join(', '),
+        purgeEnabled: Boolean(settings.translatePurgeEnabled),
+        purgeRules: Array.isArray(settings.translatePurgeRules) ? settings.translatePurgeRules : [],
+        regexEnabled: false,
+        regexRules: [],
+        repeatEnabled: false,
+        repeatRules: [],
+    };
+}
+
+function extractTextForTranslate(rawText, settings) {
+    if (!rawText || typeof rawText !== 'string') return '';
+    const srcSettings = buildTranslateSourceSettings(settings);
+    return buildTextForModel(rawText, srcSettings, [], true).trim();
+}
+
+function getPreviousTranslatedMessages(chat, currentMessageId, rounds, settings) {
+    if (!Array.isArray(chat) || currentMessageId <= 0 || rounds <= 0) return [];
+    const wrapTag = normalizeWrapTagName(settings.translateWrapTag);
+    const prevTexts = [];
+    for (let i = currentMessageId - 1; i >= 0; i--) {
+        const msg = chat[i];
+        if (!msg || msg.is_user || msg.is_system || typeof msg.mes !== 'string' || !msg.mes.trim()) continue;
+        let snippet = '';
+        // 优先提取前文已插入的译文标签（如 <zh>...</zh>），对齐人名、称呼与中文语气
+        if (wrapTag) {
+            const esc = escapeRegex(wrapTag);
+            const spans = findPairedSpans(msg.mes, `<${esc}(?=[\\s>])[^>]*>`, `<\\/${esc}>`, 'gi');
+            if (spans.length > 0) {
+                snippet = spans.map((s) => msg.mes.slice(s.innerStart, s.innerEnd).trim()).filter(Boolean).join('\n\n');
+            }
+        }
+        // 前文尚无译文块时回退提取原文
+        if (!snippet) {
+            snippet = extractTextForTranslate(msg.mes, settings);
+        }
+        if (snippet) {
+            prevTexts.unshift(snippet);
+            if (prevTexts.length >= rounds) break;
+        }
+    }
+    return prevTexts;
+}
+
+function buildDeclicheWordsForTranslate(chat, currentMessageId, settings) {
+    if (!Array.isArray(chat) || currentMessageId <= 0) return '';
+    const historySlice = chat.slice(0, currentMessageId);
+    const wrapTag = normalizeWrapTagName(settings.translateWrapTag);
+    // 若去八股未显式开提取模式，且翻译配置了译文包裹标签，则自动限定扫描历史译文块（如 <zh>）
+    const effectiveSettings = (!settings.extractEnabled && wrapTag)
+        ? { ...settings, extractEnabled: true, extractTags: wrapTag }
+        : settings;
+    return buildDeclicheWordsMacroContent(historySlice, effectiveSettings).text;
+}
+
+function stripThinkingBlocks(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    let out = raw;
+    for (const tag of ['thinking', 'think']) {
+        out = removePairedSpans(out, `<${tag}(?=[\\s>])[^>]*>`, `<\\/${tag}>`, 'gi');
+        // 兜底清除未闭合的孤立开/闭思考标签
+        out = out.replace(new RegExp(`<${tag}(?=[\\s>])[^>]*>[\\s\\S]*$`, 'gi'), '');
+        out = out.replace(new RegExp(`^[\\s\\S]*?<\\/${tag}>`, 'gi'), '');
+    }
+    return out.trim();
+}
+
+function cleanTranslationOutput(response, wrapTag) {
+    let text = stripThinkingBlocks(response);
+    if (!text) return '';
+    const cleanTag = normalizeWrapTagName(wrapTag);
+    if (cleanTag) {
+        const esc = escapeRegex(cleanTag);
+        const spans = findPairedSpans(text, `<${esc}(?=[\\s>])[^>]*>`, `<\\/${esc}>`, 'gi');
+        if (spans.length > 0) {
+            text = spans.map((s) => text.slice(s.innerStart, s.innerEnd).trim()).filter(Boolean).join('\n\n');
+        }
+    }
+    return text.trim();
+}
+
+function formatTranslationBlock(translatedBody, wrapTag) {
+    const cleanTag = normalizeWrapTagName(wrapTag);
+    if (cleanTag) {
+        return `<${cleanTag}>\n${translatedBody}\n</${cleanTag}>`;
+    }
+    return translatedBody;
+}
+
+function insertTranslationIntoMessage(originalText, translatedBody, settings) {
+    const raw = typeof originalText === 'string' ? originalText : '';
+    const wrapTag = normalizeWrapTagName(settings.translateWrapTag);
+    const block = formatTranslationBlock(translatedBody, wrapTag);
+
+    // 1) 重译覆盖：若已配置包裹标签且原文中已存在成对包裹块，则原地替换，避免重复插入
+    if (wrapTag) {
+        const esc = escapeRegex(wrapTag);
+        const existing = findPairedSpans(raw, `<${esc}(?=[\\s>])[^>]*>`, `<\\/${esc}>`, 'gi');
+        if (existing.length > 0) {
+            const target = existing[existing.length - 1];
+            const result = raw.slice(0, target.start) + block + raw.slice(target.end);
+            return { ok: true, result, mode: 'replaced_existing', anchor: '' };
+        }
+    }
+
+    const position = ['after', 'before', 'end'].includes(settings.translateInsertPosition)
+        ? settings.translateInsertPosition
+        : 'after';
+    const anchor = String(settings.translateInsertAnchor ?? '');
+
+    // 2) 追加到消息末尾
+    if (position === 'end') {
+        const sep = raw.endsWith('\n') ? '\n' : '\n\n';
+        return { ok: true, result: `${raw}${sep}${block}`, mode: 'end', anchor: '' };
+    }
+
+    // 3) 按指定锚点插入（使用 lastIndexOf 定位正文结尾处真实锚点）
+    if (!anchor) {
+        return { ok: false, reason: 'empty_anchor', anchor: '' };
+    }
+    const idx = raw.lastIndexOf(anchor);
+    if (idx === -1) {
+        return { ok: false, reason: 'anchor_not_found', anchor };
+    }
+
+    if (position === 'before') {
+        const prefix = raw.slice(0, idx);
+        const suffix = raw.slice(idx);
+        const leadSep = prefix && !prefix.endsWith('\n') ? '\n' : '';
+        const trailSep = suffix && !suffix.startsWith('\n') ? '\n' : '';
+        return { ok: true, result: `${prefix}${leadSep}${block}${trailSep}${suffix}`, mode: 'before', anchor };
+    }
+
+    // position === 'after'
+    const insertAt = idx + anchor.length;
+    const prefix = raw.slice(0, insertAt);
+    const suffix = raw.slice(insertAt);
+    const trailSep = suffix && !suffix.startsWith('\n') ? '\n' : '';
+    return { ok: true, result: `${prefix}\n${block}${trailSep}${suffix}`, mode: 'after', anchor };
+}
+
+function resolveTranslateConnectionParams(settings) {
+    const useOwnProfile = Boolean((settings.translateProfileId || '').trim());
+    const profileId = useOwnProfile ? settings.translateProfileId.trim() : (settings.profileId || '').trim();
+    // 若使用独立连接配置，模型留空则用该配置默认模型；若复用主连接配置，模型留空则复用主模型
+    const model = (settings.translateModel || '').trim()
+        || (useOwnProfile ? '' : (settings.model || '').trim());
+    const promptPostProcessing = settings.translatePromptPostProcessing && settings.translatePromptPostProcessing !== 'inherit'
+        ? settings.translatePromptPostProcessing
+        : (settings.promptPostProcessing || 'default');
+    const reasoningEffort = settings.translateReasoningEffort && settings.translateReasoningEffort !== 'inherit'
+        ? settings.translateReasoningEffort
+        : (settings.reasoningEffort || 'default');
+    const parseOptNum = (raw, fallback) => {
+        if (raw === '' || raw === null || raw === undefined) return fallback;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : fallback;
+    };
+    const parseOptInt = (raw, fallback) => {
+        if (raw === '' || raw === null || raw === undefined) return fallback;
+        const n = Number(raw);
+        return Number.isInteger(n) && n > 0 ? n : fallback;
+    };
+    return {
+        profileId,
+        model,
+        promptPostProcessing,
+        reasoningEffort,
+        temperature: parseOptNum(settings.translateTemperature, settings.temperature),
+        topP: parseOptNum(settings.translateTopP, settings.topP),
+        maxTokens: parseOptInt(settings.translateMaxTokens, settings.maxTokens),
+    };
+}
+
+function setMessageButtonSpinning(messageId, btnClass, normalIconClass, isBusy) {
+    const btn = document.querySelector(`#chat .mes[mesid="${messageId}"] .${btnClass}`);
+    if (!btn) return;
+    if (isBusy) {
+        btn.classList.add('decliche_busy', 'fa-spin');
+        btn.classList.replace(normalIconClass, 'fa-spinner');
+    } else {
+        btn.classList.remove('decliche_busy', 'fa-spin');
+        btn.classList.replace('fa-spinner', normalIconClass);
+    }
+}
+
+async function translateMessage(messageId, options = {}) {
+    if (inFlight.has(messageId)) {
+        console.debug(`${LOG} 消息 #${messageId} 正在处理中，跳过重复翻译触发。`);
+        return { status: 'busy' };
+    }
+    inFlight.add(messageId);
+    setMessageButtonSpinning(messageId, TRANSLATE_BUTTON_CLASS, 'fa-language', true);
+    try {
+        return await translateMessageInner(messageId, options);
+    } finally {
+        inFlight.delete(messageId);
+        setMessageButtonSpinning(messageId, TRANSLATE_BUTTON_CLASS, 'fa-language', false);
+    }
+}
+
+async function translateMessageInner(messageId, options = {}) {
+    const settings = getSettings();
+    const context = getContext();
+    const chat = context.chat;
+    const message = chat?.[messageId];
+
+    if (!message) {
+        toastr.error(`未找到消息 ID: ${messageId}`, LOG);
+        return { status: 'error' };
+    }
+    if (message.is_user || message.is_system) return { status: 'skipped' };
+
+    const rawText = message.mes ?? '';
+    if (!rawText.trim()) return { status: 'skipped' };
+
+    const conn = resolveTranslateConnectionParams(settings);
+    if (!conn.profileId) {
+        toastr.error('自动翻译未选择连接配置，且主连接配置为空，请先在设置中选择 Connection Profile。', LOG);
+        return { status: 'error' };
+    }
+
+    const sourceText = extractTextForTranslate(rawText, settings);
+    if (!sourceText) {
+        toastr.info('按当前翻译提取/排除设置，未提取到可翻译正文。', LOG);
+        return { status: 'skipped' };
+    }
+
+    const prevRounds = Number.isInteger(Number(settings.translatePrevMesRounds)) && Number(settings.translatePrevMesRounds) > 0
+        ? Number(settings.translatePrevMesRounds)
+        : 0;
+    const prevTexts = prevRounds > 0 ? getPreviousTranslatedMessages(chat, messageId, prevRounds, settings) : [];
+    const prevMesText = prevTexts.length > 0 ? prevTexts.join('\n\n') : '（无）';
+
+    const needsDeclicheWords = Array.isArray(settings.translatePrompts)
+        && settings.translatePrompts.some((p) => /\{\{decliche_words\}\}/.test(p?.content || ''));
+    const declicheWordsText = needsDeclicheWords ? buildDeclicheWordsForTranslate(chat, messageId, settings) : '';
+
+    const messages = (settings.translatePrompts || [])
+        .filter((p) => p && typeof p.content === 'string')
+        .map((p) => {
+            let content = p.content
+                .replace(/\{\{mes\}\}/g, () => sourceText)
+                .replace(/\{\{prev_mes\}\}/g, () => prevMesText)
+                .replace(/\{\{decliche_words\}\}/g, () => declicheWordsText);
+            content = content.replace(/\n{3,}/g, '\n\n').trim();
+            return {
+                role: p.role || 'user',
+                content,
+            };
+        })
+        .filter((p) => p.content.length > 0);
+
+    if (messages.length === 0) {
+        toastr.error('自动翻译提示词为空，请在自动翻译面板的提示词设计器中至少添加一条消息。', LOG);
+        return { status: 'error' };
+    }
+
+    const overridePayload = {};
+    if (Number.isFinite(conn.temperature)) overridePayload.temperature = conn.temperature;
+    if (Number.isFinite(conn.topP)) overridePayload.top_p = conn.topP;
+    if (conn.model) overridePayload.model = conn.model;
+    if (conn.promptPostProcessing && conn.promptPostProcessing !== 'default') {
+        overridePayload.custom_prompt_post_processing = conn.promptPostProcessing === 'none' ? '' : conn.promptPostProcessing;
+    }
+    if (conn.reasoningEffort && conn.reasoningEffort !== 'default') {
+        overridePayload.reasoning_effort = conn.reasoningEffort;
+    }
+
+    console.log(`${LOG} 消息 #${messageId} 开始自动翻译...`);
+
+    let response;
+    let reasoning = '';
+    try {
+        const result = await ConnectionManagerRequestService.sendRequest(
+            conn.profileId,
+            messages,
+            conn.maxTokens,
+            { stream: false, extractData: true },
+            overridePayload,
+        );
+        response = typeof result === 'string' ? result : result?.content;
+        reasoning = (result && typeof result === 'object') ? (result.reasoning || '') : '';
+    } catch (error) {
+        console.error(`${LOG} 消息 #${messageId} 自动翻译调用失败:`, error);
+        toastr.error(`自动翻译失败: ${error.message}`, LOG);
+        return { status: 'error' };
+    }
+
+    if (!response) {
+        toastr.warning('自动翻译未返回内容。', LOG);
+        return { status: 'error' };
+    }
+
+    const think = extractThink(response);
+    const cleanedBody = cleanTranslationOutput(response, settings.translateWrapTag);
+
+    console.groupCollapsed(`${LOG} 消息 #${messageId} 自动翻译结果`);
+    if (think) console.log('%c思维链 <think>:', 'color:#888', `\n${think}`);
+    if (reasoning) console.log('%c思维链 (reasoning):', 'color:#888', `\n${reasoning}`);
+    console.log('提取待译原文长度:', sourceText.length, '译文长度:', cleanedBody.length);
+    console.log('清洗后译文:', cleanedBody);
+    console.groupEnd();
+
+    if (!cleanedBody) {
+        toastr.warning('自动翻译返回内容剥离思考后为空，已跳过插入。', LOG);
+        return { status: 'error' };
+    }
+
+    // 读取最新消息内容再插入（避免翻译耗时期间用户手动编辑被覆盖）
+    const latestText = message.mes ?? '';
+    const insertRes = insertTranslationIntoMessage(latestText, cleanedBody, settings);
+
+    if (!insertRes.ok) {
+        pendingTranslations.set(messageId, {
+            translatedBody: cleanedBody,
+            anchor: insertRes.anchor || settings.translateInsertAnchor || '',
+            position: settings.translateInsertPosition || 'after',
+            wrapTag: settings.translateWrapTag || '',
+            pendingAutoDecliche: Boolean(options.chainAutoDecliche),
+            timestamp: Date.now(),
+        });
+        syncPendingReinsertButton(messageId);
+        const anchorHint = insertRes.anchor
+            ? `未找到插入锚点「${insertRes.anchor}」`
+            : '未配置有效的插入锚点';
+        toastr.warning(
+            `${anchorHint}，已跳过插入并保留翻译结果。请手动补全标签后，点击消息栏的「重新插入译文」按钮直接写入（无需重跑模型）。`,
+            LOG,
+            { timeOut: 9000 },
+        );
+        return { status: 'pending_anchor' };
+    }
+
+    pendingTranslations.delete(messageId);
+    commitMessageText(messageId, message, insertRes.result);
+    await saveChatConditional();
+
+    const modeTip = insertRes.mode === 'replaced_existing' ? '已更新译文' : '翻译完成并已插入';
+    toastr.success(modeTip, LOG);
+    return { status: 'inserted', mode: insertRes.mode };
+}
+
+async function reinsertPendingTranslation(messageId) {
+    const cached = pendingTranslations.get(messageId);
+    if (!cached) {
+        toastr.info('当前消息没有待插入的暂存译文。', LOG);
+        syncPendingReinsertButton(messageId);
+        return false;
+    }
+    if (inFlight.has(messageId)) {
+        toastr.info('该消息正在处理中，请稍候。', LOG);
+        return false;
+    }
+
+    const settings = getSettings();
+    const context = getContext();
+    const message = context.chat?.[messageId];
+    if (!message) {
+        pendingTranslations.delete(messageId);
+        syncPendingReinsertButton(messageId);
+        return false;
+    }
+
+    const insertRes = insertTranslationIntoMessage(message.mes ?? '', cached.translatedBody, settings);
+    if (!insertRes.ok) {
+        const anchorHint = insertRes.anchor
+            ? `仍未找到插入锚点「${insertRes.anchor}」`
+            : '仍未配置有效的插入锚点';
+        toastr.warning(`${anchorHint}，请确认已手动补全标签或调整插入设置后再试（译文仍已保留）。`, LOG);
+        return false;
+    }
+
+    const shouldChainDecliche = Boolean(cached.pendingAutoDecliche && settings.enabled && settings.autoMode);
+    pendingTranslations.delete(messageId);
+    commitMessageText(messageId, message, insertRes.result);
+    await saveChatConditional();
+    syncPendingReinsertButton(messageId);
+    toastr.success('已将暂存译文重新插入消息。', LOG);
+
+    if (shouldChainDecliche) {
+        await runAutoDeclicheCheck(messageId, settings, context.chat);
+    }
+    return true;
+}
+
+// ===========================================================================
 // 消息按钮注入（放进始终可见的 .mes_buttons，而非折叠的 .extraMesButtons）
 // ===========================================================================
 
 const BUTTON_CLASS = 'decliche_mes_button';
+const TRANSLATE_BUTTON_CLASS = 'decliche_translate_button';
+const REINSERT_BUTTON_CLASS = 'decliche_reinsert_button';
 
-function addButtonToMessage(messageBlock) {
-    const settings = getSettings();
-    if (!settings.enabled) return;
-    if (!messageBlock) return;
-    if (messageBlock.getAttribute('is_user') === 'true') return;
-    if (messageBlock.getAttribute('is_system') === 'true') return;
-    if (messageBlock.querySelector(`.${BUTTON_CLASS}`)) return;
-
-    const buttonsContainer = messageBlock.querySelector('.mes_buttons');
-    if (!buttonsContainer) return;
-
-    const button = document.createElement('div');
-    button.className = `${BUTTON_CLASS} mes_button fa-solid fa-broom interactable`;
-    button.title = '去八股';
-    button.tabIndex = 0;
-
-    // 放在「...」(extraMesButtonsHint) 之前，确保始终可见
+function insertButtonBeforeHint(buttonsContainer, button) {
     const hint = buttonsContainer.querySelector('.extraMesButtonsHint');
     if (hint) {
         buttonsContainer.insertBefore(button, hint);
@@ -2760,18 +3331,112 @@ function addButtonToMessage(messageBlock) {
     }
 }
 
+function syncPendingReinsertButton(messageId) {
+    const messageBlock = document.querySelector(`#chat .mes[mesid="${messageId}"]`);
+    if (!messageBlock) return;
+    const buttonsContainer = messageBlock.querySelector('.mes_buttons');
+    if (!buttonsContainer) return;
+
+    const existing = messageBlock.querySelector(`.${REINSERT_BUTTON_CLASS}`);
+    const pending = pendingTranslations.get(Number(messageId));
+    if (!pending) {
+        if (existing) existing.remove();
+        return;
+    }
+
+    if (existing) {
+        existing.title = `重新插入暂存译文（锚点：${pending.anchor || '未设置'}，无需重跑模型）`;
+        return;
+    }
+
+    const btn = document.createElement('div');
+    btn.className = `${REINSERT_BUTTON_CLASS} mes_button fa-solid fa-file-import interactable`;
+    btn.title = `重新插入暂存译文（锚点：${pending.anchor || '未设置'}，无需重跑模型）`;
+    btn.tabIndex = 0;
+    insertButtonBeforeHint(buttonsContainer, btn);
+}
+
+function addButtonToMessage(messageBlock) {
+    const settings = getSettings();
+    if (!messageBlock) return;
+    if (messageBlock.getAttribute('is_user') === 'true') return;
+    if (messageBlock.getAttribute('is_system') === 'true') return;
+
+    const buttonsContainer = messageBlock.querySelector('.mes_buttons');
+    if (!buttonsContainer) return;
+
+    const mesId = Number(messageBlock.getAttribute('mesid'));
+
+    // 1) 去八股按钮
+    const existingDecliche = messageBlock.querySelector(`.${BUTTON_CLASS}`);
+    if (settings.enabled) {
+        if (!existingDecliche) {
+            const button = document.createElement('div');
+            button.className = `${BUTTON_CLASS} mes_button fa-solid fa-broom interactable`;
+            button.title = '去八股';
+            button.tabIndex = 0;
+            insertButtonBeforeHint(buttonsContainer, button);
+        }
+    } else if (existingDecliche) {
+        existingDecliche.remove();
+    }
+
+    // 2) 翻译 / 重译按钮
+    const existingTranslate = messageBlock.querySelector(`.${TRANSLATE_BUTTON_CLASS}`);
+    if (settings.translateEnabled) {
+        if (!existingTranslate) {
+            const button = document.createElement('div');
+            button.className = `${TRANSLATE_BUTTON_CLASS} mes_button fa-solid fa-language interactable`;
+            button.title = '翻译 / 重译';
+            button.tabIndex = 0;
+            insertButtonBeforeHint(buttonsContainer, button);
+        }
+    } else if (existingTranslate) {
+        existingTranslate.remove();
+    }
+
+    // 3) 暂存译文重新插入按钮（仅当该消息存在未插入的暂存译文时显示）
+    if (Number.isInteger(mesId) && mesId >= 0) {
+        syncPendingReinsertButton(mesId);
+    }
+}
+
 function addButtonsToAllMessages() {
     const settings = getSettings();
     if (!settings.enabled) {
-        // 关闭时移除已注入的按钮
         document.querySelectorAll(`.${BUTTON_CLASS}`).forEach((el) => el.remove());
+    }
+    if (!settings.translateEnabled) {
+        document.querySelectorAll(`.${TRANSLATE_BUTTON_CLASS}`).forEach((el) => el.remove());
+    }
+    if (!settings.enabled && !settings.translateEnabled && pendingTranslations.size === 0) {
+        document.querySelectorAll(`.${REINSERT_BUTTON_CLASS}`).forEach((el) => el.remove());
         return;
     }
     document.querySelectorAll('#chat .mes').forEach((el) => addButtonToMessage(el));
 }
 
-// 事件委托：点击任一去八股按钮
+// 事件委托：点击消息栏上的 去八股 / 翻译 / 重新插入 按钮
 async function onButtonClick(event) {
+    const reinsertBtn = event.target.closest(`.${REINSERT_BUTTON_CLASS}`);
+    if (reinsertBtn) {
+        const messageBlock = reinsertBtn.closest('.mes');
+        const mesId = messageBlock?.getAttribute('mesid');
+        if (mesId === null || mesId === undefined) return;
+        await reinsertPendingTranslation(Number(mesId));
+        return;
+    }
+
+    const translateBtn = event.target.closest(`.${TRANSLATE_BUTTON_CLASS}`);
+    if (translateBtn) {
+        if (translateBtn.classList.contains('decliche_busy')) return;
+        const messageBlock = translateBtn.closest('.mes');
+        const mesId = messageBlock?.getAttribute('mesid');
+        if (mesId === null || mesId === undefined) return;
+        await translateMessage(Number(mesId), { fromAuto: false, chainAutoDecliche: false });
+        return;
+    }
+
     const button = event.target.closest(`.${BUTTON_CLASS}`);
     if (!button) return;
     if (button.classList.contains('decliche_busy')) return;
@@ -3117,17 +3782,38 @@ function onMessageReceived(messageId) {
     }
 }
 
+async function runAutoDeclicheCheck(id, settings, chat) {
+    // 智能门禁判定
+    if (settings.autoTriggerMode === 'smart') {
+        const smartResult = checkSmartTrigger(id, settings, chat);
+        if (!smartResult.shouldTrigger) {
+            console.debug(`${LOG} 智能门禁拦截 (消息 #${id}): ${smartResult.reason}`);
+            return;
+        }
+        console.log(`${LOG} 智能门禁通过 (消息 #${id}): ${smartResult.reason}，启动去八股。`);
+    }
+
+    setMessageButtonSpinning(id, BUTTON_CLASS, 'fa-broom', true);
+    try {
+        await declicheMessage(id);
+    } catch (error) {
+        console.error(`${LOG} 自动去八股失败:`, error);
+    } finally {
+        setMessageButtonSpinning(id, BUTTON_CLASS, 'fa-broom', false);
+    }
+}
+
 async function onCharacterMessageRendered(messageId) {
     const id = Number(messageId);
     const isNewlyReceived = pendingAutoMessageIds.delete(id);
 
     const settings = getSettings();
-    if (!settings.enabled) return;
-
     const messageBlock = document.querySelector(`#chat .mes[mesid="${messageId}"]`);
     if (messageBlock) addButtonToMessage(messageBlock);
 
-    if (!settings.autoMode) return;
+    const shouldAutoTranslate = Boolean(settings.translateEnabled && settings.translateAutoMode);
+    const shouldAutoDecliche = Boolean(settings.enabled && settings.autoMode);
+    if (!shouldAutoTranslate && !shouldAutoDecliche) return;
 
     const context = getContext();
     const message = context.chat?.[messageId];
@@ -3140,25 +3826,38 @@ async function onCharacterMessageRendered(messageId) {
 
     const sig = getAutoHandleSignature(message);
     if (hasAutoHandled(message, sig)) {
-        console.debug(`${LOG} 消息 #${id} (${sig}) 已执行过自动去八股判定，跳过重复触发。`);
+        console.debug(`${LOG} 消息 #${id} (${sig}) 已执行过自动处理判定，跳过重复触发。`);
         return;
     }
     markAutoHandled(message, sig);
 
-    // 智能门禁判定
-    if (settings.autoTriggerMode === 'smart') {
-        const smartResult = checkSmartTrigger(id, settings, context.chat);
-        if (!smartResult.shouldTrigger) {
-            console.debug(`${LOG} 智能门禁拦截 (消息 #${id}): ${smartResult.reason}`);
+    // 1) 若开启自动翻译，先执行翻译插入
+    if (shouldAutoTranslate) {
+        try {
+            const trRes = await translateMessage(id, {
+                fromAuto: true,
+                chainAutoDecliche: shouldAutoDecliche,
+            });
+            if (trRes?.status === 'pending_anchor') {
+                console.log(`${LOG} 消息 #${id} 翻译结果已暂存，等待手动补全锚点后重新插入再决定是否触发去八股。`);
+                return;
+            }
+            if (trRes?.status !== 'inserted') {
+                if (shouldAutoDecliche) {
+                    console.log(`${LOG} 消息 #${id} 自动翻译未成功插入 (${trRes?.status})，跳过后续自动去八股。`);
+                }
+                return;
+            }
+        } catch (error) {
+            console.error(`${LOG} 自动翻译失败:`, error);
             return;
         }
-        console.log(`${LOG} 智能门禁通过 (消息 #${id}): ${smartResult.reason}，启动去八股。`);
     }
 
-    try {
-        await declicheMessage(id);
-    } catch (error) {
-        console.error(`${LOG} 自动去八股失败:`, error);
+    // 2) 若开启自动去八股，对最新消息（含刚插入的译文）执行智能门禁与去八股
+    if (shouldAutoDecliche) {
+        const latestSettings = getSettings();
+        await runAutoDeclicheCheck(id, latestSettings, getContext().chat);
     }
 }
 
@@ -3209,6 +3908,7 @@ function populateProfiles() {
     const settings = getSettings();
     const context = getContext();
     const profiles = context.extensionSettings?.connectionManager?.profiles ?? [];
+
     const $select = $('#decliche_profile');
     $select.empty();
     $select.append($('<option>', { value: '', text: '— 请选择连接配置 —' }));
@@ -3216,6 +3916,16 @@ function populateProfiles() {
         $select.append($('<option>', { value: profile.id, text: profile.name }));
     }
     $select.val(settings.profileId || '');
+
+    const $trSelect = $('#decliche_translate_profile');
+    if ($trSelect.length) {
+        $trSelect.empty();
+        $trSelect.append($('<option>', { value: '', text: '— 留空：复用主连接配置 —' }));
+        for (const profile of profiles) {
+            $trSelect.append($('<option>', { value: profile.id, text: profile.name }));
+        }
+        $trSelect.val(settings.translateProfileId || '');
+    }
 }
 
 // ===========================================================================
@@ -3227,22 +3937,24 @@ function updateCardBadges() {
     const regexCount = Array.isArray(settings.regexRules) ? settings.regexRules.length : 0;
     const repeatCount = Array.isArray(settings.repeatRules) ? settings.repeatRules.length : 0;
     const promptCount = Array.isArray(settings.prompts) ? settings.prompts.length : 0;
+    const trPromptCount = Array.isArray(settings.translatePrompts) ? settings.translatePrompts.length : 0;
 
     $('.dc-regex-count-badge').text(`${regexCount} 条规则`);
     $('.dc-repeat-count-badge').text(`${repeatCount} 条规则`);
     $('.dc-prompt-count-badge').text(`${promptCount} 条消息`);
+    $('.dc-translate-prompt-count-badge').text(`${trPromptCount} 条消息`);
 }
 
 // UI 展开/折叠与 Tab 状态持久化（存储在 localStorage，不污染扩展配置导出）
 const UI_STATE_STORAGE_KEY = 'decliche_ui_state_v1';
-const VALID_TABS = ['general', 'connection', 'prompts'];
+const VALID_TABS = ['general', 'connection', 'prompts', 'translate'];
 
 function createDefaultUIState() {
     return {
         drawerOpen: false,
         activeTab: 'general',
         cards: {},
-        expandedItems: { prompts: [], regex: [], repeat: [] },
+        expandedItems: { prompts: [], translatePrompts: [], regex: [], repeat: [] },
     };
 }
 
@@ -3251,12 +3963,14 @@ let isRestoringDrawer = false;
 
 // 条目展开状态记忆（默认全部折叠；用 WeakSet 关联规则对象，重排时不丢失状态）
 let expandedPrompts = new WeakSet();
+let expandedTranslatePrompts = new WeakSet();
 let expandedRegexRules = new WeakSet();
 let expandedRepeatRules = new WeakSet();
 
 function getUIItemBinding(kind) {
     const settings = getSettings();
     if (kind === 'prompts') return { list: settings.prompts, set: expandedPrompts };
+    if (kind === 'translatePrompts') return { list: settings.translatePrompts, set: expandedTranslatePrompts };
     if (kind === 'regex') return { list: settings.regexRules, set: expandedRegexRules };
     if (kind === 'repeat') return { list: settings.repeatRules, set: expandedRepeatRules };
     return null;
@@ -3264,9 +3978,10 @@ function getUIItemBinding(kind) {
 
 function hydrateExpandedItemSets() {
     expandedPrompts = new WeakSet();
+    expandedTranslatePrompts = new WeakSet();
     expandedRegexRules = new WeakSet();
     expandedRepeatRules = new WeakSet();
-    for (const kind of ['prompts', 'regex', 'repeat']) {
+    for (const kind of ['prompts', 'translatePrompts', 'regex', 'repeat']) {
         const binding = getUIItemBinding(kind);
         const indices = uiState.expandedItems?.[kind];
         if (!binding || !Array.isArray(binding.list) || !Array.isArray(indices)) continue;
@@ -3293,7 +4008,7 @@ function loadUIState() {
                     }
                 }
                 if (parsed.expandedItems && typeof parsed.expandedItems === 'object') {
-                    for (const kind of ['prompts', 'regex', 'repeat']) {
+                    for (const kind of ['prompts', 'translatePrompts', 'regex', 'repeat']) {
                         const arr = parsed.expandedItems[kind];
                         if (Array.isArray(arr)) {
                             uiState.expandedItems[kind] = arr.filter((n) => Number.isInteger(n) && n >= 0);
@@ -3331,7 +4046,7 @@ function collectExpandedIndices(kind) {
 
 function syncExpandedItemsToStorage(kind) {
     if (!uiState.expandedItems || typeof uiState.expandedItems !== 'object') {
-        uiState.expandedItems = { prompts: [], regex: [], repeat: [] };
+        uiState.expandedItems = { prompts: [], translatePrompts: [], regex: [], repeat: [] };
     }
     uiState.expandedItems[kind] = collectExpandedIndices(kind);
     saveUIState();
@@ -3340,6 +4055,7 @@ function syncExpandedItemsToStorage(kind) {
 function syncAllExpandedItemsToStorage() {
     uiState.expandedItems = {
         prompts: collectExpandedIndices('prompts'),
+        translatePrompts: collectExpandedIndices('translatePrompts'),
         regex: collectExpandedIndices('regex'),
         repeat: collectExpandedIndices('repeat'),
     };
@@ -3680,6 +4396,279 @@ function bindPurgeEvents() {
         settings.purgeRules.push({ start: '', end: '' });
         saveSettingsDebounced();
         renderPurgeRules();
+    });
+}
+
+// ===========================================================================
+// 设置 UI — 自动翻译提示词设计器 & 符号对净化
+// ===========================================================================
+
+function renderTranslatePurgeRules() {
+    const settings = getSettings();
+    const $list = $('#decliche_translate_purge_list');
+    if (!$list.length) return;
+    $list.empty();
+
+    const tpl = document.getElementById('decliche_purge_item_tpl');
+    if (!tpl) return;
+
+    if (!Array.isArray(settings.translatePurgeRules) || settings.translatePurgeRules.length === 0) {
+        settings.translatePurgeRules = [{ start: '', end: '' }];
+    }
+
+    settings.translatePurgeRules.forEach((rule, index) => {
+        const node = tpl.content.firstElementChild.cloneNode(true);
+        const $item = $(node);
+        $item.attr('data-index', index);
+        $item.find('.dc-purge-start').val(rule.start ?? '');
+        $item.find('.dc-purge-end').val(rule.end ?? '');
+        $list.append($item);
+    });
+}
+
+function bindTranslatePurgeEvents() {
+    const settings = getSettings();
+    const $list = $('#decliche_translate_purge_list');
+
+    $list.on('input', '.dc-purge-start', function () {
+        const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
+        if (settings.translatePurgeRules[index]) {
+            settings.translatePurgeRules[index].start = String($(this).val());
+            saveSettingsDebounced();
+        }
+    });
+
+    $list.on('input', '.dc-purge-end', function () {
+        const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
+        if (settings.translatePurgeRules[index]) {
+            settings.translatePurgeRules[index].end = String($(this).val());
+            saveSettingsDebounced();
+        }
+    });
+
+    $list.on('click', '.dc-del-purge', function () {
+        const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
+        if (settings.translatePurgeRules.length <= 1) {
+            settings.translatePurgeRules = [{ start: '', end: '' }];
+            renderTranslatePurgeRules();
+            saveSettingsDebounced();
+            return;
+        }
+        settings.translatePurgeRules.splice(index, 1);
+        saveSettingsDebounced();
+        renderTranslatePurgeRules();
+    });
+
+    $('#decliche_translate_add_purge').on('click', function () {
+        if (!Array.isArray(settings.translatePurgeRules)) settings.translatePurgeRules = [];
+        settings.translatePurgeRules.push({ start: '', end: '' });
+        saveSettingsDebounced();
+        renderTranslatePurgeRules();
+    });
+}
+
+function renderTranslatePromptDesigner() {
+    const settings = getSettings();
+    const $list = $('#decliche_translate_prompt_list');
+    if (!$list.length) return;
+    $list.empty();
+
+    const tpl = document.getElementById('decliche_prompt_item_tpl');
+    if (!tpl) return;
+
+    const total = settings.translatePrompts.length;
+    settings.translatePrompts.forEach((prompt, index) => {
+        const node = tpl.content.firstElementChild.cloneNode(true);
+        const $item = $(node);
+        $item.attr('data-index', index);
+
+        $item.find('.dc-role-select').val(prompt.role || 'user');
+        $item.find('.dc-prompt-name').text(`消息 ${index + 1} · ${ROLE_NAMES[prompt.role] || '用户'}`);
+        $item.find('.dc-prompt-content').val(prompt.content || '');
+
+        const previewText = (prompt.content || '').trim().replace(/\s+/g, ' ');
+        $item.find('.dc-prompt-preview').text(previewText ? `: ${previewText}` : ' (空)');
+
+        if (index === 0) {
+            $item.find('.dc-move-top-prompt, .dc-move-up').addClass('dc-disabled').attr('title', '已在顶部');
+        }
+        if (index === total - 1) {
+            $item.find('.dc-move-down').addClass('dc-disabled').attr('title', '已在底部');
+        }
+
+        if (!expandedTranslatePrompts.has(prompt)) {
+            $item.addClass('dc-item-collapsed');
+        }
+
+        $list.append($item);
+
+        const content = prompt.content || '';
+        $item.find('.dc-mes-flag').toggleClass('dc-hidden', !/\{\{mes\}\}/.test(content));
+        $item.find('.dc-prev-mes-flag').toggleClass('dc-hidden', !/\{\{prev_mes\}\}/.test(content));
+        $item.find('.dc-words-flag').toggleClass('dc-hidden', !/\{\{decliche_words\}\}/.test(content));
+    });
+
+    const anyMes = settings.translatePrompts.some((p) => /\{\{mes\}\}/.test(p.content || ''));
+    $list.toggleClass('dc-missing-mes', !anyMes);
+    initTranslatePromptSortable();
+    updateCardBadges();
+}
+
+function initTranslatePromptSortable() {
+    const $list = $('#decliche_translate_prompt_list');
+    if (!$list.length || typeof $list.sortable !== 'function') return;
+    if ($list.sortable('instance')) {
+        $list.sortable('destroy');
+    }
+    const settings = getSettings();
+    $list.sortable({
+        handle: '.dc-drag-handle',
+        axis: 'y',
+        placeholder: 'ui-sortable-placeholder',
+        delay: 50,
+        stop: function () {
+            const newPrompts = [];
+            $list.children('.dc-prompt-item').each(function () {
+                const oldIndex = Number($(this).attr('data-index'));
+                if (settings.translatePrompts[oldIndex]) {
+                    newPrompts.push(settings.translatePrompts[oldIndex]);
+                }
+            });
+            if (newPrompts.length === settings.translatePrompts.length) {
+                settings.translatePrompts = newPrompts;
+                saveSettingsDebounced();
+                syncExpandedItemsToStorage('translatePrompts');
+            }
+            renderTranslatePromptDesigner();
+        },
+    });
+}
+
+function bindTranslatePromptDesignerEvents() {
+    const settings = getSettings();
+    const $list = $('#decliche_translate_prompt_list');
+
+    $list.on('click', '.dc-collapse-prompt', function (e) {
+        e.stopPropagation();
+        const $item = $(this).closest('.dc-prompt-item');
+        const index = Number($item.attr('data-index'));
+        const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
+        const p = settings.translatePrompts[index];
+        if (p) {
+            if (isCollapsed) expandedTranslatePrompts.delete(p);
+            else expandedTranslatePrompts.add(p);
+            syncExpandedItemsToStorage('translatePrompts');
+        }
+    });
+
+    $list.on('click', '.dc-prompt-head', function (e) {
+        if ($(e.target).closest('input, select, textarea, .dc-mini-btn, .dc-mes-flag, .dc-prev-mes-flag, .dc-words-flag').length) return;
+        const $item = $(this).closest('.dc-prompt-item');
+        const index = Number($item.attr('data-index'));
+        const isCollapsed = $item.toggleClass('dc-item-collapsed').hasClass('dc-item-collapsed');
+        const p = settings.translatePrompts[index];
+        if (p) {
+            if (isCollapsed) expandedTranslatePrompts.delete(p);
+            else expandedTranslatePrompts.add(p);
+            syncExpandedItemsToStorage('translatePrompts');
+        }
+    });
+
+    $('#decliche_translate_toggle_all_prompts').on('click', function () {
+        const $items = $('#decliche_translate_prompt_list .dc-prompt-item');
+        const allCollapsed = $items.toArray().every((el) => $(el).hasClass('dc-item-collapsed'));
+        const willCollapse = !allCollapsed;
+        $items.toggleClass('dc-item-collapsed', willCollapse);
+        if (Array.isArray(settings.translatePrompts)) {
+            settings.translatePrompts.forEach((p) => {
+                if (willCollapse) expandedTranslatePrompts.delete(p);
+                else expandedTranslatePrompts.add(p);
+            });
+            syncExpandedItemsToStorage('translatePrompts');
+        }
+    });
+
+    $list.on('change', '.dc-role-select', function () {
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        settings.translatePrompts[index].role = String($(this).val());
+        saveSettingsDebounced();
+        renderTranslatePromptDesigner();
+    });
+
+    $list.on('input', '.dc-prompt-content', function () {
+        const $item = $(this).closest('.dc-prompt-item');
+        const index = Number($item.attr('data-index'));
+        const val = String($(this).val());
+        settings.translatePrompts[index].content = val;
+        $item.find('.dc-mes-flag').toggleClass('dc-hidden', !/\{\{mes\}\}/.test(val));
+        $item.find('.dc-prev-mes-flag').toggleClass('dc-hidden', !/\{\{prev_mes\}\}/.test(val));
+        $item.find('.dc-words-flag').toggleClass('dc-hidden', !/\{\{decliche_words\}\}/.test(val));
+        const anyMes = settings.translatePrompts.some((p) => /\{\{mes\}\}/.test(p.content || ''));
+        $list.toggleClass('dc-missing-mes', !anyMes);
+        const previewText = val.trim().replace(/\s+/g, ' ');
+        $item.find('.dc-prompt-preview').text(previewText ? `: ${previewText}` : ' (空)');
+        saveSettingsDebounced();
+    });
+
+    $list.on('click', '.dc-del-prompt', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        if (settings.translatePrompts.length <= 1) {
+            toastr.warning('至少需要保留一条翻译提示词消息。', LOG);
+            return;
+        }
+        settings.translatePrompts.splice(index, 1);
+        saveSettingsDebounced();
+        syncExpandedItemsToStorage('translatePrompts');
+        renderTranslatePromptDesigner();
+    });
+
+    $list.on('click', '.dc-move-top-prompt', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        if (index <= 0 || !settings.translatePrompts[index]) return;
+        const [p] = settings.translatePrompts.splice(index, 1);
+        settings.translatePrompts.unshift(p);
+        saveSettingsDebounced();
+        syncExpandedItemsToStorage('translatePrompts');
+        renderTranslatePromptDesigner();
+    });
+
+    $list.on('click', '.dc-move-up', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        if (index <= 0 || !settings.translatePrompts[index]) return;
+        [settings.translatePrompts[index - 1], settings.translatePrompts[index]] = [settings.translatePrompts[index], settings.translatePrompts[index - 1]];
+        saveSettingsDebounced();
+        syncExpandedItemsToStorage('translatePrompts');
+        renderTranslatePromptDesigner();
+    });
+
+    $list.on('click', '.dc-move-down', function (e) {
+        e.stopPropagation();
+        const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
+        if (index < 0 || index >= settings.translatePrompts.length - 1 || !settings.translatePrompts[index]) return;
+        [settings.translatePrompts[index + 1], settings.translatePrompts[index]] = [settings.translatePrompts[index], settings.translatePrompts[index + 1]];
+        saveSettingsDebounced();
+        syncExpandedItemsToStorage('translatePrompts');
+        renderTranslatePromptDesigner();
+    });
+
+    $('#decliche_translate_add_prompt').on('click', function () {
+        const newPrompt = { role: 'user', content: '' };
+        settings.translatePrompts.push(newPrompt);
+        expandedTranslatePrompts.add(newPrompt);
+        saveSettingsDebounced();
+        syncExpandedItemsToStorage('translatePrompts');
+        renderTranslatePromptDesigner();
+    });
+
+    $('#decliche_translate_reset_prompts').on('click', function () {
+        settings.translatePrompts = structuredClone(DEFAULT_TRANSLATE_PROMPTS);
+        saveSettingsDebounced();
+        syncExpandedItemsToStorage('translatePrompts');
+        renderTranslatePromptDesigner();
+        toastr.info('已恢复默认翻译提示词。', LOG);
     });
 }
 
@@ -4460,11 +5449,35 @@ function loadSettingsUI() {
     $('#decliche_purge_fields').toggleClass('dc-hidden', !settings.purgeEnabled);
     $('#decliche_regex_fields').toggleClass('dc-hidden', !settings.regexEnabled);
     updateRepeatFieldsVisibility(settings);
+    // 自动翻译 UI 状态填充
+    $('#decliche_translate_enabled').prop('checked', Boolean(settings.translateEnabled));
+    $('#decliche_translate_auto_mode').prop('checked', Boolean(settings.translateAutoMode));
+    $('#decliche_translate_model').val(settings.translateModel || '');
+    $('#decliche_translate_prompt_post_processing').val(settings.translatePromptPostProcessing || 'inherit');
+    $('#decliche_translate_reasoning_effort').val(settings.translateReasoningEffort || 'inherit');
+    $('#decliche_translate_temperature').val(settings.translateTemperature ?? '');
+    $('#decliche_translate_top_p').val(settings.translateTopP ?? '');
+    $('#decliche_translate_max_tokens').val(settings.translateMaxTokens ?? '');
+    $('#decliche_translate_extract_enabled').prop('checked', Boolean(settings.translateExtractEnabled));
+    $('#decliche_translate_extract_tags').val(settings.translateExtractTags || '');
+    $('#decliche_translate_exclude_enabled').prop('checked', Boolean(settings.translateExcludeEnabled));
+    $('#decliche_translate_exclude_tags').val(settings.translateExcludeTags || '');
+    $('#decliche_translate_purge_enabled').prop('checked', Boolean(settings.translatePurgeEnabled));
+    $('#decliche_translate_extract_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.translateExtractEnabled);
+    $('#decliche_translate_exclude_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.translateExcludeEnabled);
+    $('#decliche_translate_purge_fields').toggleClass('dc-hidden', !settings.translatePurgeEnabled);
+    $('#decliche_translate_insert_position').val(settings.translateInsertPosition || 'after');
+    $('#decliche_translate_insert_anchor').val(settings.translateInsertAnchor ?? '</story>');
+    $('#decliche_translate_anchor_field').toggleClass('dc-hidden', settings.translateInsertPosition === 'end');
+    $('#decliche_translate_wrap_tag').val(settings.translateWrapTag ?? 'zh');
+    $('#decliche_translate_prev_mes_rounds').val(settings.translatePrevMesRounds ?? 1);
     renderPurgeRules();
+    renderTranslatePurgeRules();
     renderRegexRules();
     renderRepeatRules();
     populateProfiles();
     renderPromptDesigner();
+    renderTranslatePromptDesigner();
     refreshBackupInfo();
 }
 
@@ -4734,10 +5747,155 @@ function bindSettingsEvents() {
         saveSettingsDebounced();
     });
 
+    // ==================== 自动翻译面板事件绑定 ====================
+    $('#decliche_translate_enabled').on('change', function () {
+        settings.translateEnabled = $(this).prop('checked');
+        saveSettingsDebounced();
+        addButtonsToAllMessages();
+    });
+
+    $('#decliche_translate_auto_mode').on('change', function () {
+        settings.translateAutoMode = $(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_profile').on('change', function () {
+        settings.translateProfileId = String($(this).val() || '');
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_refresh_profiles').on('click', function () {
+        populateProfiles();
+        toastr.info('已刷新连接配置列表。', LOG);
+    });
+
+    $('#decliche_translate_model').on('input', function () {
+        settings.translateModel = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_fetch_models').on('click', async function () {
+        const targetProfileId = (settings.translateProfileId || '').trim() || (settings.profileId || '').trim();
+        if (!targetProfileId) {
+            toastr.error('请先选择翻译连接配置（或在主连接配置中选择一个 Connection Profile）。', LOG);
+            return;
+        }
+        const $btn = $(this);
+        $btn.find('i').addClass('fa-spin');
+        try {
+            const models = await fetchModelsForProfile(targetProfileId);
+            const $dl = $('#decliche_translate_model_list');
+            $dl.empty();
+            models.forEach((m) => $dl.append($('<option>', { value: m })));
+            toastr.success(`获取到 ${models.length} 个模型，点击输入框即可选择。`, LOG);
+        } catch (error) {
+            console.error(`${LOG} 拉取翻译模型失败:`, error);
+            toastr.error(`拉取模型失败: ${error.message}`, LOG);
+        } finally {
+            $btn.find('i').removeClass('fa-spin');
+        }
+    });
+
+    $('#decliche_translate_prompt_post_processing').on('change', function () {
+        settings.translatePromptPostProcessing = String($(this).val() || 'inherit');
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_reasoning_effort').on('change', function () {
+        settings.translateReasoningEffort = String($(this).val() || 'inherit');
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_temperature').on('input', function () {
+        const raw = String($(this).val()).trim();
+        if (!raw) {
+            settings.translateTemperature = '';
+        } else {
+            const val = parseFloat(raw);
+            settings.translateTemperature = Number.isFinite(val) ? val : '';
+        }
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_top_p').on('input', function () {
+        const raw = String($(this).val()).trim();
+        if (!raw) {
+            settings.translateTopP = '';
+        } else {
+            const val = parseFloat(raw);
+            settings.translateTopP = Number.isFinite(val) ? val : '';
+        }
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_max_tokens').on('input', function () {
+        const raw = String($(this).val()).trim();
+        if (!raw) {
+            settings.translateMaxTokens = '';
+        } else {
+            const val = parseInt(raw, 10);
+            settings.translateMaxTokens = Number.isInteger(val) && val > 0 ? val : '';
+        }
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_extract_enabled').on('change', function () {
+        settings.translateExtractEnabled = $(this).prop('checked');
+        $('#decliche_translate_extract_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.translateExtractEnabled);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_extract_tags').on('input', function () {
+        settings.translateExtractTags = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_exclude_enabled').on('change', function () {
+        settings.translateExcludeEnabled = $(this).prop('checked');
+        $('#decliche_translate_exclude_tags').closest('.dc-field').toggleClass('dc-hidden', !settings.translateExcludeEnabled);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_exclude_tags').on('input', function () {
+        settings.translateExcludeTags = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_purge_enabled').on('change', function () {
+        settings.translatePurgeEnabled = $(this).prop('checked');
+        $('#decliche_translate_purge_fields').toggleClass('dc-hidden', !settings.translatePurgeEnabled);
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_insert_position').on('change', function () {
+        const val = String($(this).val());
+        settings.translateInsertPosition = ['after', 'before', 'end'].includes(val) ? val : 'after';
+        $('#decliche_translate_anchor_field').toggleClass('dc-hidden', settings.translateInsertPosition === 'end');
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_insert_anchor').on('input', function () {
+        settings.translateInsertAnchor = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_wrap_tag').on('input', function () {
+        settings.translateWrapTag = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_prev_mes_rounds').on('input', function () {
+        const val = parseInt($(this).val(), 10);
+        settings.translatePrevMesRounds = Number.isInteger(val) && val >= 0 ? Math.min(val, 20) : 0;
+        saveSettingsDebounced();
+    });
+
     bindPurgeEvents();
+    bindTranslatePurgeEvents();
     bindRegexEvents();
     bindRepeatEvents();
     bindPromptDesignerEvents();
+    bindTranslatePromptDesignerEvents();
     bindConfigIOEvents();
 }
 
@@ -4886,6 +6044,7 @@ jQuery(async () => {
     eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, onCharacterMessageRendered);
     eventSource.on(event_types.CHAT_CHANGED, () => {
         pendingAutoMessageIds.clear();
+        pendingTranslations.clear();
         clearActiveGenMacroSnapshot();
         addButtonsToAllMessages();
     });
