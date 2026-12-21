@@ -236,6 +236,9 @@ const defaultSettings = {
     translateWrapTag: 'zh',
     translatePrevMesRounds: 1,
     translatePrompts: structuredClone(DEFAULT_TRANSLATE_PROMPTS),
+    translatePresets: [],
+    translateActivePresetId: '',
+    translatePresetSyncReasoning: true,
     // 最近一次导出的配置快照（备份）。点"恢复上次导出"即从此还原。
     // 浏览器无法写入扩展文件夹，所以备份持久化在扩展设置里（随 ST 设置保存）。
     lastExport: null,
@@ -257,6 +260,7 @@ const CONFIG_KEYS = [
     'translatePurgeEnabled', 'translatePurgeRules',
     'translateInsertPosition', 'translateInsertAnchor', 'translateWrapTag',
     'translatePrevMesRounds', 'translatePrompts',
+    'translatePresets', 'translateActivePresetId', 'translatePresetSyncReasoning',
 ];
 
 // 出厂默认配置：优先取扩展文件夹里的 default-config.json（我后续改提示词只需改它），
@@ -413,7 +417,110 @@ function getSettings() {
     if (!Array.isArray(s.translatePrompts) || s.translatePrompts.length === 0) {
         s.translatePrompts = structuredClone(DEFAULT_TRANSLATE_PROMPTS);
     }
+    s.translatePresetSyncReasoning = s.translatePresetSyncReasoning !== false;
+    ensureTranslatePresets(s);
     return s;
+}
+
+const VALID_REASONING_EFFORTS = new Set(['inherit', 'default', 'auto', 'min', 'low', 'medium', 'high', 'max']);
+const REASONING_EFFORT_LABELS = {
+    inherit: '复用主设置',
+    default: '跟随连接配置',
+    auto: '自动',
+    min: '极低',
+    low: '低',
+    medium: '中',
+    high: '高',
+    max: '极高',
+};
+
+function generateTranslatePresetId() {
+    return `trp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function sanitizeTranslatePromptArray(list) {
+    if (!Array.isArray(list)) return null;
+    const cleaned = list
+        .filter((p) => p && typeof p === 'object' && typeof p.content === 'string')
+        .map((p) => ({
+            role: ['system', 'user', 'assistant'].includes(p.role) ? p.role : 'user',
+            content: String(p.content),
+        }));
+    return cleaned.length > 0 ? cleaned : null;
+}
+
+function sanitizeTranslatePresetsList(raw, fallbackReasoning = 'inherit') {
+    if (!Array.isArray(raw)) return [];
+    const usedIds = new Set();
+    const cleaned = [];
+    for (let i = 0; i < raw.length; i++) {
+        const item = raw[i];
+        if (!item || typeof item !== 'object') continue;
+        const prompts = sanitizeTranslatePromptArray(item.prompts);
+        if (!prompts) continue;
+        let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : generateTranslatePresetId();
+        while (usedIds.has(id)) id = generateTranslatePresetId();
+        usedIds.add(id);
+        const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : `预设 ${cleaned.length + 1}`;
+        const effort = typeof item.reasoningEffort === 'string' && VALID_REASONING_EFFORTS.has(item.reasoningEffort)
+            ? item.reasoningEffort
+            : (VALID_REASONING_EFFORTS.has(fallbackReasoning) ? fallbackReasoning : 'inherit');
+        cleaned.push({ id, name, reasoningEffort: effort, prompts });
+    }
+    return cleaned;
+}
+
+function ensureTranslatePresets(settings) {
+    const fallbackEffort = VALID_REASONING_EFFORTS.has(settings.translateReasoningEffort)
+        ? settings.translateReasoningEffort
+        : 'inherit';
+    settings.translatePresets = sanitizeTranslatePresetsList(settings.translatePresets, fallbackEffort);
+    if (settings.translatePresets.length === 0) {
+        const initialPrompts = sanitizeTranslatePromptArray(settings.translatePrompts) || structuredClone(DEFAULT_TRANSLATE_PROMPTS);
+        settings.translatePresets = [{
+            id: 'default',
+            name: '默认预设',
+            reasoningEffort: fallbackEffort,
+            prompts: structuredClone(initialPrompts),
+        }];
+        settings.translateActivePresetId = 'default';
+    }
+    let active = settings.translatePresets.find((p) => p.id === settings.translateActivePresetId);
+    if (!active) {
+        active = settings.translatePresets[0];
+        settings.translateActivePresetId = active.id;
+    }
+    return active;
+}
+
+function syncActiveTranslatePreset(settings, { syncReasoning = false } = {}) {
+    const active = ensureTranslatePresets(settings);
+    const cleaned = sanitizeTranslatePromptArray(settings.translatePrompts);
+    if (cleaned) {
+        active.prompts = structuredClone(cleaned);
+    }
+    if (syncReasoning && settings.translatePresetSyncReasoning && VALID_REASONING_EFFORTS.has(settings.translateReasoningEffort)) {
+        active.reasoningEffort = settings.translateReasoningEffort;
+    }
+    return active;
+}
+
+async function promptPresetName(title, defaultValue = '') {
+    const ctx = getContext();
+    if (ctx?.Popup?.show?.input) {
+        const res = await ctx.Popup.show.input(title, '', defaultValue);
+        return typeof res === 'string' ? res.trim() : null;
+    }
+    const res = window.prompt(title, defaultValue);
+    return typeof res === 'string' ? res.trim() : null;
+}
+
+async function confirmPresetAction(title, text) {
+    const ctx = getContext();
+    if (ctx?.Popup?.show?.confirm) {
+        return Boolean(await ctx.Popup.show.confirm(title, text));
+    }
+    return window.confirm(`${title}\n${text}`);
 }
 
 // ===========================================================================
@@ -586,16 +693,13 @@ function applyImportedConfig(settings, raw) {
             const n = Number(v);
             return Number.isInteger(n) && n >= 0 ? Math.min(n, 20) : 1;
         },
-        translatePrompts: (v) => {
-            if (!Array.isArray(v)) return null;
-            const cleaned = v
-                .filter((p) => p && typeof p === 'object' && typeof p.content === 'string')
-                .map((p) => ({
-                    role: ['system', 'user', 'assistant'].includes(p.role) ? p.role : 'user',
-                    content: String(p.content),
-                }));
-            return cleaned.length > 0 ? cleaned : null;
+        translatePrompts: (v) => sanitizeTranslatePromptArray(v),
+        translatePresets: (v) => {
+            const list = sanitizeTranslatePresetsList(v, settings.translateReasoningEffort || 'inherit');
+            return list.length > 0 ? list : null;
         },
+        translateActivePresetId: (v) => String(v ?? ''),
+        translatePresetSyncReasoning: (v) => Boolean(v),
     };
 
     for (const key of CONFIG_KEYS) {
@@ -603,6 +707,13 @@ function applyImportedConfig(settings, raw) {
         const sanitized = sanitizers[key] ? sanitizers[key](config[key]) : config[key];
         if (sanitized === null) continue; // 校验未通过的字段跳过，保留原值
         settings[key] = sanitized;
+    }
+
+    // 导入旧版配置（无 translatePresets 字段但有 translatePrompts）时，同步写回当前激活预设
+    if (config.translatePresets === undefined && config.translatePrompts !== undefined) {
+        syncActiveTranslatePreset(settings, { syncReasoning: config.translateReasoningEffort !== undefined });
+    } else {
+        ensureTranslatePresets(settings);
     }
 
     // 兼容旧版导出配置中的 purgeStart / purgeEnd
@@ -2992,7 +3103,7 @@ function stripThinkingBlocks(raw) {
         out = out.replace(new RegExp(`<${tag}(?=[\\s>])[^>]*>[\\s\\S]*$`, 'gi'), '');
         out = out.replace(new RegExp(`^[\\s\\S]*?<\\/${tag}>`, 'gi'), '');
     }
-    return out.trim();
+    return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function cleanTranslationOutput(response, wrapTag) {
@@ -3938,11 +4049,12 @@ function updateCardBadges() {
     const repeatCount = Array.isArray(settings.repeatRules) ? settings.repeatRules.length : 0;
     const promptCount = Array.isArray(settings.prompts) ? settings.prompts.length : 0;
     const trPromptCount = Array.isArray(settings.translatePrompts) ? settings.translatePrompts.length : 0;
+    const activeTrPreset = ensureTranslatePresets(settings);
 
     $('.dc-regex-count-badge').text(`${regexCount} 条规则`);
     $('.dc-repeat-count-badge').text(`${repeatCount} 条规则`);
     $('.dc-prompt-count-badge').text(`${promptCount} 条消息`);
-    $('.dc-translate-prompt-count-badge').text(`${trPromptCount} 条消息`);
+    $('.dc-translate-prompt-count-badge').text(`${activeTrPreset.name} · ${trPromptCount} 条消息`);
 }
 
 // UI 展开/折叠与 Tab 状态持久化（存储在 localStorage，不污染扩展配置导出）
@@ -4467,6 +4579,56 @@ function bindTranslatePurgeEvents() {
     });
 }
 
+function renderTranslatePresetBar() {
+    const settings = getSettings();
+    const active = ensureTranslatePresets(settings);
+    const $select = $('#decliche_translate_preset_select');
+    if (!$select.length) return;
+
+    $select.empty();
+    settings.translatePresets.forEach((preset) => {
+        const effortLabel = settings.translatePresetSyncReasoning && preset.reasoningEffort
+            ? ` [${REASONING_EFFORT_LABELS[preset.reasoningEffort] || preset.reasoningEffort}]`
+            : '';
+        const $opt = $('<option>').val(preset.id).text(`${preset.name}${effortLabel}`);
+        $select.append($opt);
+    });
+    $select.val(active.id);
+
+    $('#decliche_translate_preset_sync_reasoning').prop('checked', Boolean(settings.translatePresetSyncReasoning));
+    $('#decliche_translate_preset_delete').toggleClass('dc-disabled', settings.translatePresets.length <= 1);
+    const countText = `共 ${settings.translatePresets.length} 个预设`;
+    $('#decliche_translate_preset_meta').text(countText);
+}
+
+function switchTranslatePreset(targetId, { notify = true } = {}) {
+    const settings = getSettings();
+    const oldActive = syncActiveTranslatePreset(settings, { syncReasoning: true });
+    const target = settings.translatePresets.find((p) => p.id === targetId);
+    if (!target) return false;
+    if (oldActive.id === target.id) {
+        renderTranslatePresetBar();
+        return true;
+    }
+
+    settings.translateActivePresetId = target.id;
+    settings.translatePrompts = structuredClone(target.prompts);
+    let effortTip = '';
+    if (settings.translatePresetSyncReasoning && VALID_REASONING_EFFORTS.has(target.reasoningEffort)) {
+        settings.translateReasoningEffort = target.reasoningEffort;
+        $('#decliche_translate_reasoning_effort').val(settings.translateReasoningEffort);
+        effortTip = `（思考强度：${REASONING_EFFORT_LABELS[target.reasoningEffort] || target.reasoningEffort}）`;
+    }
+    saveSettingsDebounced();
+    syncExpandedItemsToStorage('translatePrompts');
+    renderTranslatePresetBar();
+    renderTranslatePromptDesigner();
+    if (notify) {
+        toastr.info(`已切换翻译预设：${target.name}${effortTip}`, LOG);
+    }
+    return true;
+}
+
 function renderTranslatePromptDesigner() {
     const settings = getSettings();
     const $list = $('#decliche_translate_prompt_list');
@@ -4536,6 +4698,7 @@ function initTranslatePromptSortable() {
             });
             if (newPrompts.length === settings.translatePrompts.length) {
                 settings.translatePrompts = newPrompts;
+                syncActiveTranslatePreset(settings);
                 saveSettingsDebounced();
                 syncExpandedItemsToStorage('translatePrompts');
             }
@@ -4591,6 +4754,7 @@ function bindTranslatePromptDesignerEvents() {
     $list.on('change', '.dc-role-select', function () {
         const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
         settings.translatePrompts[index].role = String($(this).val());
+        syncActiveTranslatePreset(settings);
         saveSettingsDebounced();
         renderTranslatePromptDesigner();
     });
@@ -4600,6 +4764,7 @@ function bindTranslatePromptDesignerEvents() {
         const index = Number($item.attr('data-index'));
         const val = String($(this).val());
         settings.translatePrompts[index].content = val;
+        syncActiveTranslatePreset(settings);
         $item.find('.dc-mes-flag').toggleClass('dc-hidden', !/\{\{mes\}\}/.test(val));
         $item.find('.dc-prev-mes-flag').toggleClass('dc-hidden', !/\{\{prev_mes\}\}/.test(val));
         $item.find('.dc-words-flag').toggleClass('dc-hidden', !/\{\{decliche_words\}\}/.test(val));
@@ -4618,6 +4783,7 @@ function bindTranslatePromptDesignerEvents() {
             return;
         }
         settings.translatePrompts.splice(index, 1);
+        syncActiveTranslatePreset(settings);
         saveSettingsDebounced();
         syncExpandedItemsToStorage('translatePrompts');
         renderTranslatePromptDesigner();
@@ -4629,6 +4795,7 @@ function bindTranslatePromptDesignerEvents() {
         if (index <= 0 || !settings.translatePrompts[index]) return;
         const [p] = settings.translatePrompts.splice(index, 1);
         settings.translatePrompts.unshift(p);
+        syncActiveTranslatePreset(settings);
         saveSettingsDebounced();
         syncExpandedItemsToStorage('translatePrompts');
         renderTranslatePromptDesigner();
@@ -4639,6 +4806,7 @@ function bindTranslatePromptDesignerEvents() {
         const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
         if (index <= 0 || !settings.translatePrompts[index]) return;
         [settings.translatePrompts[index - 1], settings.translatePrompts[index]] = [settings.translatePrompts[index], settings.translatePrompts[index - 1]];
+        syncActiveTranslatePreset(settings);
         saveSettingsDebounced();
         syncExpandedItemsToStorage('translatePrompts');
         renderTranslatePromptDesigner();
@@ -4649,6 +4817,7 @@ function bindTranslatePromptDesignerEvents() {
         const index = Number($(this).closest('.dc-prompt-item').attr('data-index'));
         if (index < 0 || index >= settings.translatePrompts.length - 1 || !settings.translatePrompts[index]) return;
         [settings.translatePrompts[index + 1], settings.translatePrompts[index]] = [settings.translatePrompts[index], settings.translatePrompts[index + 1]];
+        syncActiveTranslatePreset(settings);
         saveSettingsDebounced();
         syncExpandedItemsToStorage('translatePrompts');
         renderTranslatePromptDesigner();
@@ -4658,17 +4827,194 @@ function bindTranslatePromptDesignerEvents() {
         const newPrompt = { role: 'user', content: '' };
         settings.translatePrompts.push(newPrompt);
         expandedTranslatePrompts.add(newPrompt);
+        syncActiveTranslatePreset(settings);
         saveSettingsDebounced();
         syncExpandedItemsToStorage('translatePrompts');
         renderTranslatePromptDesigner();
     });
 
-    $('#decliche_translate_reset_prompts').on('click', function () {
+    $('#decliche_translate_reset_prompts').on('click', async function () {
+        const active = ensureTranslatePresets(settings);
+        const ok = await confirmPresetAction('恢复默认翻译提示词', `确定要将当前预设「${active.name}」的消息重置为默认模板吗？（不会影响其他已保存预设）`);
+        if (!ok) return;
         settings.translatePrompts = structuredClone(DEFAULT_TRANSLATE_PROMPTS);
+        syncActiveTranslatePreset(settings);
         saveSettingsDebounced();
         syncExpandedItemsToStorage('translatePrompts');
         renderTranslatePromptDesigner();
-        toastr.info('已恢复默认翻译提示词。', LOG);
+        toastr.info(`已将预设「${active.name}」恢复为默认翻译提示词。`, LOG);
+    });
+
+    // ==================== 翻译预设管理事件 ====================
+    $('#decliche_translate_preset_select').on('change', function () {
+        const targetId = String($(this).val() || '');
+        switchTranslatePreset(targetId, { notify: true });
+    });
+
+    $('#decliche_translate_preset_sync_reasoning').on('change', function () {
+        settings.translatePresetSyncReasoning = $(this).prop('checked');
+        if (settings.translatePresetSyncReasoning) {
+            syncActiveTranslatePreset(settings, { syncReasoning: true });
+        }
+        saveSettingsDebounced();
+        renderTranslatePresetBar();
+    });
+
+    $('#decliche_translate_preset_save_as').on('click', async function () {
+        const active = syncActiveTranslatePreset(settings, { syncReasoning: true });
+        const name = await promptPresetName('另存当前翻译提示词为新预设', `${active.name} - 副本`);
+        if (!name) return;
+        const newPreset = {
+            id: generateTranslatePresetId(),
+            name,
+            reasoningEffort: VALID_REASONING_EFFORTS.has(settings.translateReasoningEffort) ? settings.translateReasoningEffort : 'inherit',
+            prompts: structuredClone(settings.translatePrompts),
+        };
+        settings.translatePresets.push(newPreset);
+        settings.translateActivePresetId = newPreset.id;
+        saveSettingsDebounced();
+        renderTranslatePresetBar();
+        renderTranslatePromptDesigner();
+        toastr.success(`已另存为翻译预设：${name}`, LOG);
+    });
+
+    $('#decliche_translate_preset_new').on('click', async function () {
+        syncActiveTranslatePreset(settings, { syncReasoning: true });
+        const name = await promptPresetName('新建翻译预设（基于默认模板）', `预设 ${settings.translatePresets.length + 1}`);
+        if (!name) return;
+        const newPreset = {
+            id: generateTranslatePresetId(),
+            name,
+            reasoningEffort: VALID_REASONING_EFFORTS.has(settings.translateReasoningEffort) ? settings.translateReasoningEffort : 'inherit',
+            prompts: structuredClone(DEFAULT_TRANSLATE_PROMPTS),
+        };
+        settings.translatePresets.push(newPreset);
+        settings.translateActivePresetId = newPreset.id;
+        settings.translatePrompts = structuredClone(newPreset.prompts);
+        saveSettingsDebounced();
+        syncExpandedItemsToStorage('translatePrompts');
+        renderTranslatePresetBar();
+        renderTranslatePromptDesigner();
+        toastr.success(`已新建并切换到翻译预设：${name}`, LOG);
+    });
+
+    $('#decliche_translate_preset_rename').on('click', async function () {
+        const active = ensureTranslatePresets(settings);
+        const name = await promptPresetName('重命名当前翻译预设', active.name);
+        if (!name || name === active.name) return;
+        active.name = name;
+        saveSettingsDebounced();
+        renderTranslatePresetBar();
+        updateCardBadges();
+        toastr.success(`已重命名为：${name}`, LOG);
+    });
+
+    $('#decliche_translate_preset_delete').on('click', async function () {
+        const active = ensureTranslatePresets(settings);
+        if (settings.translatePresets.length <= 1) {
+            toastr.warning('至少需要保留一个翻译预设。', LOG);
+            return;
+        }
+        const ok = await confirmPresetAction('删除翻译预设', `确定要删除翻译预设「${active.name}」吗？此操作不可撤销。`);
+        if (!ok) return;
+        const idx = settings.translatePresets.findIndex((p) => p.id === active.id);
+        if (idx >= 0) settings.translatePresets.splice(idx, 1);
+        const next = settings.translatePresets[Math.min(idx, settings.translatePresets.length - 1)] || settings.translatePresets[0];
+        settings.translateActivePresetId = next.id;
+        settings.translatePrompts = structuredClone(next.prompts);
+        if (settings.translatePresetSyncReasoning && VALID_REASONING_EFFORTS.has(next.reasoningEffort)) {
+            settings.translateReasoningEffort = next.reasoningEffort;
+            $('#decliche_translate_reasoning_effort').val(settings.translateReasoningEffort);
+        }
+        saveSettingsDebounced();
+        syncExpandedItemsToStorage('translatePrompts');
+        renderTranslatePresetBar();
+        renderTranslatePromptDesigner();
+        toastr.info(`已删除「${active.name}」，当前切换为「${next.name}」。`, LOG);
+    });
+
+    $('#decliche_translate_preset_export').on('click', function () {
+        const active = syncActiveTranslatePreset(settings, { syncReasoning: true });
+        const safeName = active.name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || 'preset';
+        downloadJson(`decliche-translate-preset-${safeName}.json`, {
+            format: 'decliche-translate-preset',
+            version: manifestVersion,
+            exportedAt: new Date().toISOString(),
+            name: active.name,
+            reasoningEffort: active.reasoningEffort,
+            prompts: structuredClone(active.prompts),
+        });
+        toastr.success(`已导出翻译预设：${active.name}`, LOG);
+    });
+
+    $('#decliche_translate_preset_import').on('click', function () {
+        $('#decliche_translate_preset_import_file').trigger('click');
+    });
+
+    $('#decliche_translate_preset_import_file').on('change', async function () {
+        const file = this.files && this.files[0];
+        if (!file) return;
+        try {
+            const text = await file.text();
+            const baseName = file.name.replace(/\.(json|txt)$/i, '').trim() || `导入预设 ${settings.translatePresets.length + 1}`;
+            let importedName = baseName;
+            let importedPrompts = null;
+            let importedEffort = VALID_REASONING_EFFORTS.has(settings.translateReasoningEffort)
+                ? settings.translateReasoningEffort
+                : 'inherit';
+
+            if (/\.txt$/i.test(file.name)) {
+                const body = text.trim();
+                if (!body) throw new Error('文本文件为空');
+                importedPrompts = /\{\{mes\}\}/.test(body)
+                    ? [{ role: 'system', content: body }]
+                    : [
+                        { role: 'system', content: body },
+                        { role: 'user', content: '{{prev_mes}}\n\n{{decliche_words}}\n\n<待翻译原文>\n{{mes}}\n</待翻译原文>' },
+                    ];
+            } else {
+                const raw = JSON.parse(text);
+                if (Array.isArray(raw)) {
+                    importedPrompts = sanitizeTranslatePromptArray(raw);
+                } else if (raw && typeof raw === 'object') {
+                    if (typeof raw.name === 'string' && raw.name.trim()) importedName = raw.name.trim();
+                    if (typeof raw.reasoningEffort === 'string' && VALID_REASONING_EFFORTS.has(raw.reasoningEffort)) {
+                        importedEffort = raw.reasoningEffort;
+                    }
+                    importedPrompts = sanitizeTranslatePromptArray(raw.prompts || raw.translatePrompts || raw.config?.translatePrompts);
+                }
+            }
+
+            if (!importedPrompts) {
+                toastr.error('文件格式无法识别为翻译预设（需包含有效消息列表或非空 .txt 提示词）。', LOG);
+                return;
+            }
+
+            syncActiveTranslatePreset(settings, { syncReasoning: true });
+            const newPreset = {
+                id: generateTranslatePresetId(),
+                name: importedName,
+                reasoningEffort: importedEffort,
+                prompts: importedPrompts,
+            };
+            settings.translatePresets.push(newPreset);
+            settings.translateActivePresetId = newPreset.id;
+            settings.translatePrompts = structuredClone(newPreset.prompts);
+            if (settings.translatePresetSyncReasoning && VALID_REASONING_EFFORTS.has(newPreset.reasoningEffort)) {
+                settings.translateReasoningEffort = newPreset.reasoningEffort;
+                $('#decliche_translate_reasoning_effort').val(settings.translateReasoningEffort);
+            }
+            saveSettingsDebounced();
+            syncExpandedItemsToStorage('translatePrompts');
+            renderTranslatePresetBar();
+            renderTranslatePromptDesigner();
+            toastr.success(`已导入并切换到翻译预设：${importedName}`, LOG);
+        } catch (error) {
+            console.error(`${LOG} 导入翻译预设失败:`, error);
+            toastr.error(`导入失败：${error.message}`, LOG);
+        } finally {
+            $(this).val('');
+        }
     });
 }
 
@@ -5477,6 +5823,7 @@ function loadSettingsUI() {
     renderRepeatRules();
     populateProfiles();
     renderPromptDesigner();
+    renderTranslatePresetBar();
     renderTranslatePromptDesigner();
     refreshBackupInfo();
 }
@@ -5803,6 +6150,10 @@ function bindSettingsEvents() {
 
     $('#decliche_translate_reasoning_effort').on('change', function () {
         settings.translateReasoningEffort = String($(this).val() || 'inherit');
+        if (settings.translatePresetSyncReasoning) {
+            syncActiveTranslatePreset(settings, { syncReasoning: true });
+            renderTranslatePresetBar();
+        }
         saveSettingsDebounced();
     });
 

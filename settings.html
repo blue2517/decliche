@@ -654,6 +654,40 @@
                         </div>
                     </div>
                     <div class="dc-card-body">
+                        <div class="dc-preset-bar">
+                            <div class="dc-preset-head">
+                                <span class="dc-preset-title"><i class="fa-solid fa-layer-group"></i> 翻译预设管理</span>
+                                <label class="dc-preset-sync-toggle" title="开启后，每个翻译预设会各自记住当前的「思考强度」，切换预设时自动同步切换（方便在原生思考版与夺舍版之间一键切换）。">
+                                    <input type="checkbox" id="decliche_translate_preset_sync_reasoning">
+                                    <span>同步思考强度</span>
+                                </label>
+                            </div>
+                            <div class="dc-row">
+                                <select id="decliche_translate_preset_select" class="text_pole dc-grow" title="切换当前激活的翻译预设（编辑会自动保存到当前预设）"></select>
+                                <div id="decliche_translate_preset_save_as" class="dc-icon-btn" title="另存当前提示词为新预设（复制当前）">
+                                    <i class="fa-solid fa-copy"></i>
+                                </div>
+                                <div id="decliche_translate_preset_new" class="dc-icon-btn" title="新建默认模板预设">
+                                    <i class="fa-solid fa-plus"></i>
+                                </div>
+                                <div id="decliche_translate_preset_rename" class="dc-icon-btn" title="重命名当前预设">
+                                    <i class="fa-solid fa-pen"></i>
+                                </div>
+                                <div id="decliche_translate_preset_delete" class="dc-icon-btn dc-icon-btn-danger" title="删除当前预设">
+                                    <i class="fa-solid fa-trash"></i>
+                                </div>
+                            </div>
+                            <div class="dc-row dc-preset-io-row">
+                                <div id="decliche_translate_preset_export" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                    <i class="fa-solid fa-download"></i> 导出预设
+                                </div>
+                                <div id="decliche_translate_preset_import" class="dc-btn dc-btn-ghost dc-btn-sm">
+                                    <i class="fa-solid fa-upload"></i> 导入预设 (.json/.txt)
+                                </div>
+                                <input type="file" id="decliche_translate_preset_import_file" accept=".json,.txt,application/json,text/plain" style="display:none">
+                                <span id="decliche_translate_preset_meta" class="dc-preset-meta"></span>
+                            </div>
+                        </div>
                         <div class="dc-row dc-prompt-toolbar">
                             <div id="decliche_translate_add_prompt" class="dc-btn dc-btn-primary">
                                 <i class="fa-solid fa-plus"></i> 添加消息

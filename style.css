@@ -812,6 +812,73 @@
     margin-top: 2px;
 }
 
+/* ---------- 翻译预设管理条 ---------- */
+#decliche_settings .dc-preset-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--dc-border);
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.16);
+}
+
+#decliche_settings .dc-preset-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+#decliche_settings .dc-preset-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82em;
+    font-weight: 600;
+    color: var(--dc-accent);
+}
+
+#decliche_settings .dc-preset-sync-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.76em;
+    opacity: 0.85;
+    cursor: pointer;
+    user-select: none;
+}
+
+#decliche_settings .dc-preset-sync-toggle input {
+    margin: 0;
+    cursor: pointer;
+}
+
+#decliche_settings .dc-preset-io-row {
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+#decliche_settings .dc-preset-meta {
+    margin-left: auto;
+    font-size: 0.74em;
+    opacity: 0.65;
+    white-space: nowrap;
+}
+
+#decliche_settings .dc-icon-btn-danger:hover {
+    background: var(--fullred, #c0392b) !important;
+    border-color: var(--fullred, #c0392b) !important;
+    color: #fff !important;
+}
+
+#decliche_settings .dc-icon-btn.dc-disabled {
+    opacity: 0.35 !important;
+    cursor: not-allowed !important;
+    pointer-events: none;
+}
+
 /* ---------- 折叠条目统一样式 ---------- */
 #decliche_settings .dc-item-chevron {
     transition: transform 0.15s ease;
