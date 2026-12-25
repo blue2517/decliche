@@ -194,10 +194,10 @@ const defaultSettings = {
     extractTags: '',
     excludeEnabled: false,   // 排除模式：去掉这些标签内的文本，其余保留
     excludeTags: '',
-    // 符号对净化：把起止符号之间的内容连同符号一并删除（如 <!--注释-->）。在排除/提取之后执行。
+    // 内容净化：删除起止符号之间的内容（如 <!--注释-->）或匹配排除正则的片段。在排除/提取之后执行。
     purgeEnabled: false,
     purgeRules: [
-        { start: '<!--', end: '-->' },
+        { mode: 'pair', start: '<!--', end: '-->', pattern: '' },
     ],
     // 待优化正文正则处理：在发送给模型审阅前，对待优化文本进行正则查找替换（如标记八股、预处理等）
     regexEnabled: false,
@@ -229,7 +229,7 @@ const defaultSettings = {
     translateExcludeTags: 'thinking, observation',
     translatePurgeEnabled: false,
     translatePurgeRules: [
-        { start: '<!--', end: '-->' },
+        { mode: 'pair', start: '<!--', end: '-->', pattern: '' },
     ],
     translateInsertPosition: 'after', // 'after' | 'before' | 'end'
     translateInsertAnchor: '</story>',
@@ -311,13 +311,15 @@ function getSettings() {
     if (!Array.isArray(s.prompts) || s.prompts.length === 0) {
         s.prompts = structuredClone(DEFAULT_PROMPTS);
     }
-    // 旧版本 purgeStart/purgeEnd 字段迁移到 purgeRules
+    // 旧版本 purgeStart/purgeEnd 字段迁移到 purgeRules，并补全 mode/pattern 字段
     if (!Array.isArray(s.purgeRules) || s.purgeRules.length === 0) {
         if (s.purgeStart !== undefined || s.purgeEnd !== undefined) {
-            s.purgeRules = [{ start: String(s.purgeStart ?? ''), end: String(s.purgeEnd ?? '') }];
+            s.purgeRules = [normalizePurgeRule({ start: s.purgeStart, end: s.purgeEnd })];
         } else {
-            s.purgeRules = [{ start: '<!--', end: '-->' }];
+            s.purgeRules = [normalizePurgeRule({ start: '<!--', end: '-->' })];
         }
+    } else {
+        s.purgeRules = s.purgeRules.map((r) => normalizePurgeRule(r));
     }
     // repeatRules 缺失时填充默认值，并平滑兼容缺省 rounds / tiers 的旧配置
     if (!Array.isArray(s.repeatRules) || s.repeatRules.length === 0) {
@@ -403,7 +405,9 @@ function getSettings() {
     if (typeof s.translateExcludeTags !== 'string') s.translateExcludeTags = 'thinking, observation';
     s.translatePurgeEnabled = Boolean(s.translatePurgeEnabled);
     if (!Array.isArray(s.translatePurgeRules) || s.translatePurgeRules.length === 0) {
-        s.translatePurgeRules = [{ start: '<!--', end: '-->' }];
+        s.translatePurgeRules = [normalizePurgeRule({ start: '<!--', end: '-->' })];
+    } else {
+        s.translatePurgeRules = s.translatePurgeRules.map((r) => normalizePurgeRule(r));
     }
     if (!['after', 'before', 'end'].includes(s.translateInsertPosition)) {
         s.translateInsertPosition = 'after';
@@ -580,10 +584,7 @@ function applyImportedConfig(settings, raw) {
             if (!Array.isArray(v)) return null;
             return v
                 .filter((r) => r && typeof r === 'object')
-                .map((r) => ({
-                    start: String(r.start ?? ''),
-                    end: String(r.end ?? ''),
-                }));
+                .map((r) => normalizePurgeRule(r));
         },
         regexEnabled: (v) => Boolean(v),
         regexRules: (v) => {
@@ -681,10 +682,7 @@ function applyImportedConfig(settings, raw) {
             if (!Array.isArray(v)) return null;
             return v
                 .filter((r) => r && typeof r === 'object')
-                .map((r) => ({
-                    start: String(r.start ?? ''),
-                    end: String(r.end ?? ''),
-                }));
+                .map((r) => normalizePurgeRule(r));
         },
         translateInsertPosition: (v) => (['after', 'before', 'end'].includes(v) ? v : 'after'),
         translateInsertAnchor: (v) => String(v ?? '</story>'),
@@ -718,10 +716,10 @@ function applyImportedConfig(settings, raw) {
 
     // 兼容旧版导出配置中的 purgeStart / purgeEnd
     if (config.purgeRules === undefined && (config.purgeStart !== undefined || config.purgeEnd !== undefined)) {
-        settings.purgeRules = [{
-            start: String(config.purgeStart ?? ''),
-            end: String(config.purgeEnd ?? ''),
-        }];
+        settings.purgeRules = [normalizePurgeRule({
+            start: config.purgeStart,
+            end: config.purgeEnd,
+        })];
     }
     return true;
 }
@@ -1575,6 +1573,88 @@ function stripInjectedTags(s, settings = null) {
     }
 }
 
+// 归一化单条净化规则，兼容旧版 { start, end } 与新版正则模式 { mode: 'regex', pattern }
+function normalizePurgeRule(r) {
+    if (!r || typeof r !== 'object') {
+        return { mode: 'pair', start: '', end: '', pattern: '' };
+    }
+    return {
+        mode: r.mode === 'regex' ? 'regex' : 'pair',
+        start: String(r.start ?? ''),
+        end: String(r.end ?? ''),
+        pattern: String(r.pattern ?? ''),
+    };
+}
+
+// 计算单条净化规则在文本中的命中区间（符号对或正则）
+function findPurgeRuleSpans(raw, rule) {
+    if (!raw || !rule || typeof rule !== 'object') return [];
+    if (rule.mode === 'regex') {
+        const pattern = String(rule.pattern ?? '').trim();
+        if (!pattern) return [];
+        try {
+            const re = parseRegexPattern(pattern);
+            if (!re) return [];
+            const spans = [];
+            re.lastIndex = 0;
+            let m;
+            while ((m = re.exec(raw)) !== null) {
+                if (m[0].length === 0) {
+                    re.lastIndex++;
+                    continue;
+                }
+                spans.push({ start: m.index, end: m.index + m[0].length });
+            }
+            return spans;
+        } catch (e) {
+            console.warn(`${LOG} 正则净化规则解析失败 [${pattern}]，已跳过。`, e);
+            return [];
+        }
+    }
+    const start = String(rule.start ?? '').trim();
+    const end = String(rule.end ?? '').trim();
+    if (!start || !end) return [];
+    try {
+        return findPairedSpans(raw, escapeRegex(start), escapeRegex(end), 'g')
+            .map((s) => ({ start: s.start, end: s.end }));
+    } catch (e) {
+        console.warn(`${LOG} 符号对净化正则构造失败，已跳过。`, e);
+        return [];
+    }
+}
+
+// 按顺序执行净化规则（符号对最小匹配删除 / 正则匹配删除）
+function applyPurgeRulesToText(text, rules) {
+    if (!text || !Array.isArray(rules) || rules.length === 0) return text;
+    let out = text;
+    for (const rule of rules) {
+        if (!rule || typeof rule !== 'object') continue;
+        if (rule.mode === 'regex') {
+            const pattern = String(rule.pattern ?? '').trim();
+            if (!pattern) continue;
+            try {
+                const re = parseRegexPattern(pattern);
+                if (re) {
+                    out = out.replace(re, '');
+                }
+            } catch (e) {
+                console.warn(`${LOG} 正则净化规则执行失败 [${pattern}]，已跳过。`, e);
+            }
+        } else {
+            const start = String(rule.start ?? '').trim();
+            const end = String(rule.end ?? '').trim();
+            if (start && end) {
+                try {
+                    out = removePairedSpans(out, escapeRegex(start), escapeRegex(end), 'g');
+                } catch (e) {
+                    console.warn(`${LOG} 符号对净化正则构造失败，已跳过。`, e);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 // 获取所有需要被穿透处理的排除块配对规则（支持设置中的 excludeTags、purgeRules，并兜底常规思考标签）
 function getExcludedBlockRegexes(settings) {
     const patterns = [];
@@ -1587,10 +1667,22 @@ function getExcludedBlockRegexes(settings) {
     }
     if (settings?.purgeEnabled && Array.isArray(settings?.purgeRules)) {
         for (const rule of settings.purgeRules) {
-            const start = (rule?.start ?? '').trim();
-            const end = (rule?.end ?? '').trim();
-            if (start && end) {
-                patterns.push({ open: escapeRegex(start), close: escapeRegex(end), flags: 'g' });
+            if (rule?.mode === 'regex') {
+                const pattern = String(rule.pattern ?? '').trim();
+                if (pattern) {
+                    try {
+                        const re = parseRegexPattern(pattern);
+                        if (re) patterns.push({ regex: re });
+                    } catch (e) {
+                        console.warn(`${LOG} 排除块正则净化规则解析失败 [${pattern}]，已跳过。`, e);
+                    }
+                }
+            } else {
+                const start = (rule?.start ?? '').trim();
+                const end = (rule?.end ?? '').trim();
+                if (start && end) {
+                    patterns.push({ open: escapeRegex(start), close: escapeRegex(end), flags: 'g' });
+                }
             }
         }
     }
@@ -1610,6 +1702,13 @@ function buildCleanMap(raw, tagPatterns) {
         if (pat && typeof pat === 'object' && pat.open && pat.close) {
             const spans = findPairedSpans(raw, pat.open, pat.close, pat.flags || 'gi');
             for (const s of spans) allSpans.push({ start: s.start, end: s.end });
+        } else if (pat && typeof pat === 'object' && pat.regex instanceof RegExp) {
+            const re = new RegExp(pat.regex.source, pat.regex.flags.includes('g') ? pat.regex.flags : `${pat.regex.flags}g`);
+            let m;
+            while ((m = re.exec(raw)) !== null) {
+                if (m[0].length === 0) { re.lastIndex++; continue; }
+                allSpans.push({ start: m.index, end: m.index + m[0].length });
+            }
         } else if (typeof pat === 'string') {
             const re = new RegExp(pat, 'gi');
             let m;
@@ -1824,22 +1923,10 @@ function buildTextForModel(originalText, settings, prevTexts = [], isHistory = f
         text = parts.join('\n\n');
     }
 
-    // 3) 符号对净化（在排除/提取之后执行）：删除起止符号之间的内容（含符号本身），如 <!--注释-->。
-    // 放在提取之后，确保被提取出的 <content> 内部的注释也能被清掉。
+    // 3) 内容净化（在排除/提取之后执行）：支持符号对删除（如 <!--注释-->）与正则删除（如整行排除）。
+    // 放在提取之后，确保被提取出的 <content> 内部噪声也能被清掉。
     if (settings.purgeEnabled && Array.isArray(settings.purgeRules)) {
-        for (const rule of settings.purgeRules) {
-            const start = (rule?.start ?? '').trim();
-            const end = (rule?.end ?? '').trim();
-            if (start && end) {
-                const escStart = escapeRegex(start);
-                const escEnd = escapeRegex(end);
-                try {
-                    text = removePairedSpans(text, escStart, escEnd, 'g');
-                } catch (e) {
-                    console.warn(`${LOG} 符号对净化正则构造失败，已跳过。`, e);
-                }
-            }
-        }
+        text = applyPurgeRulesToText(text, settings.purgeRules);
     }
 
     // 如果只是历史消息净化，到此结束（不执行后续的正则替换和高频词打标）
@@ -2228,16 +2315,8 @@ function getProcessableSpans(raw, settings) {
 
     if (settings?.purgeEnabled && Array.isArray(settings?.purgeRules)) {
         for (const rule of settings.purgeRules) {
-            const start = (rule?.start ?? '').trim();
-            const end = (rule?.end ?? '').trim();
-            if (start && end) {
-                try {
-                    for (const s of findPairedSpans(raw, escapeRegex(start), escapeRegex(end), 'g')) {
-                        rawExcluded.push({ start: s.start, end: s.end });
-                    }
-                } catch (e) {
-                    console.warn(`${LOG} 注入排除符号对解析失败，已跳过。`, e);
-                }
+            for (const s of findPurgeRuleSpans(raw, rule)) {
+                rawExcluded.push({ start: s.start, end: s.end });
             }
         }
     }
@@ -4444,37 +4523,80 @@ function bindPromptDesignerEvents() {
 // 设置 UI — 符号对净化
 // ===========================================================================
 
-function renderPurgeRules() {
+function updatePurgeItemModeUI($item, mode) {
+    const isRegex = mode === 'regex';
+    $item.find('.dc-purge-mode').val(isRegex ? 'regex' : 'pair');
+    $item.find('.dc-purge-pair-fields').toggleClass('dc-hidden', isRegex);
+    $item.find('.dc-purge-regex-field').toggleClass('dc-hidden', !isRegex);
+}
+
+function validatePurgeRegexInput($input) {
+    const raw = String($input.val() ?? '').trim();
+    if (!raw) {
+        $input.removeClass('dc-input-invalid').attr('title', '');
+        return;
+    }
+    try {
+        parseRegexPattern(raw);
+        $input.removeClass('dc-input-invalid').attr('title', '');
+    } catch (e) {
+        $input.addClass('dc-input-invalid').attr('title', `正则表达式语法有误：${e.message || e}`);
+    }
+}
+
+function renderPurgeRulesList($list, rulesKey) {
     const settings = getSettings();
-    const $list = $('#decliche_purge_list');
+    if (!$list.length) return;
     $list.empty();
 
     const tpl = document.getElementById('decliche_purge_item_tpl');
     if (!tpl) return;
 
-    if (!Array.isArray(settings.purgeRules) || settings.purgeRules.length === 0) {
-        settings.purgeRules = [{ start: '', end: '' }];
+    if (!Array.isArray(settings[rulesKey]) || settings[rulesKey].length === 0) {
+        settings[rulesKey] = [normalizePurgeRule(null)];
+    } else {
+        settings[rulesKey] = settings[rulesKey].map((r) => normalizePurgeRule(r));
     }
 
-    settings.purgeRules.forEach((rule, index) => {
+    settings[rulesKey].forEach((rule, index) => {
         const node = tpl.content.firstElementChild.cloneNode(true);
         const $item = $(node);
         $item.attr('data-index', index);
         $item.find('.dc-purge-start').val(rule.start ?? '');
         $item.find('.dc-purge-end').val(rule.end ?? '');
+        const $patInput = $item.find('.dc-purge-pattern');
+        $patInput.val(rule.pattern ?? '');
+        updatePurgeItemModeUI($item, rule.mode);
+        if (rule.mode === 'regex') {
+            validatePurgeRegexInput($patInput);
+        }
         $list.append($item);
     });
 }
 
-function bindPurgeEvents() {
+function bindPurgeRulesEvents($list, $addBtn, rulesKey, renderFn) {
     const settings = getSettings();
-    const $list = $('#decliche_purge_list');
+
+    // 模式切换（符号对 / 正则）
+    $list.on('change', '.dc-purge-mode', function () {
+        const $item = $(this).closest('.dc-purge-item');
+        const index = Number($item.attr('data-index'));
+        const mode = $(this).val() === 'regex' ? 'regex' : 'pair';
+        if (settings[rulesKey]?.[index]) {
+            settings[rulesKey][index].mode = mode;
+            updatePurgeItemModeUI($item, mode);
+            if (mode === 'regex') {
+                validatePurgeRegexInput($item.find('.dc-purge-pattern'));
+            }
+            saveSettingsDebounced();
+        }
+    });
 
     // 起始符号输入
     $list.on('input', '.dc-purge-start', function () {
         const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
-        if (settings.purgeRules[index]) {
-            settings.purgeRules[index].start = String($(this).val());
+        if (settings[rulesKey]?.[index]) {
+            settings[rulesKey][index].start = String($(this).val());
             saveSettingsDebounced();
         }
     });
@@ -4482,101 +4604,64 @@ function bindPurgeEvents() {
     // 结束符号输入
     $list.on('input', '.dc-purge-end', function () {
         const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
-        if (settings.purgeRules[index]) {
-            settings.purgeRules[index].end = String($(this).val());
+        if (settings[rulesKey]?.[index]) {
+            settings[rulesKey][index].end = String($(this).val());
             saveSettingsDebounced();
         }
     });
 
-    // 删除符号对
+    // 排除正则输入
+    $list.on('input', '.dc-purge-pattern', function () {
+        const $input = $(this);
+        const index = Number($input.closest('.dc-purge-item').attr('data-index'));
+        validatePurgeRegexInput($input);
+        if (settings[rulesKey]?.[index]) {
+            settings[rulesKey][index].pattern = String($input.val());
+            saveSettingsDebounced();
+        }
+    });
+
+    // 删除规则
     $list.on('click', '.dc-del-purge', function () {
         const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
-        if (settings.purgeRules.length <= 1) {
-            settings.purgeRules = [{ start: '', end: '' }];
-            renderPurgeRules();
+        if (!Array.isArray(settings[rulesKey]) || settings[rulesKey].length <= 1) {
+            settings[rulesKey] = [normalizePurgeRule(null)];
+            renderFn();
             saveSettingsDebounced();
             return;
         }
-        settings.purgeRules.splice(index, 1);
+        settings[rulesKey].splice(index, 1);
         saveSettingsDebounced();
-        renderPurgeRules();
+        renderFn();
     });
 
-    // 新增符号对
-    $('#decliche_add_purge').on('click', function () {
-        if (!Array.isArray(settings.purgeRules)) settings.purgeRules = [];
-        settings.purgeRules.push({ start: '', end: '' });
+    // 新增规则
+    $addBtn.on('click', function () {
+        if (!Array.isArray(settings[rulesKey])) settings[rulesKey] = [];
+        settings[rulesKey].push(normalizePurgeRule(null));
         saveSettingsDebounced();
-        renderPurgeRules();
+        renderFn();
     });
 }
 
+function renderPurgeRules() {
+    renderPurgeRulesList($('#decliche_purge_list'), 'purgeRules');
+}
+
+function bindPurgeEvents() {
+    bindPurgeRulesEvents($('#decliche_purge_list'), $('#decliche_add_purge'), 'purgeRules', renderPurgeRules);
+}
+
 // ===========================================================================
-// 设置 UI — 自动翻译提示词设计器 & 符号对净化
+// 设置 UI — 自动翻译提示词设计器 & 内容净化
 // ===========================================================================
 
 function renderTranslatePurgeRules() {
-    const settings = getSettings();
-    const $list = $('#decliche_translate_purge_list');
-    if (!$list.length) return;
-    $list.empty();
-
-    const tpl = document.getElementById('decliche_purge_item_tpl');
-    if (!tpl) return;
-
-    if (!Array.isArray(settings.translatePurgeRules) || settings.translatePurgeRules.length === 0) {
-        settings.translatePurgeRules = [{ start: '', end: '' }];
-    }
-
-    settings.translatePurgeRules.forEach((rule, index) => {
-        const node = tpl.content.firstElementChild.cloneNode(true);
-        const $item = $(node);
-        $item.attr('data-index', index);
-        $item.find('.dc-purge-start').val(rule.start ?? '');
-        $item.find('.dc-purge-end').val(rule.end ?? '');
-        $list.append($item);
-    });
+    renderPurgeRulesList($('#decliche_translate_purge_list'), 'translatePurgeRules');
 }
 
 function bindTranslatePurgeEvents() {
-    const settings = getSettings();
-    const $list = $('#decliche_translate_purge_list');
-
-    $list.on('input', '.dc-purge-start', function () {
-        const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
-        if (settings.translatePurgeRules[index]) {
-            settings.translatePurgeRules[index].start = String($(this).val());
-            saveSettingsDebounced();
-        }
-    });
-
-    $list.on('input', '.dc-purge-end', function () {
-        const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
-        if (settings.translatePurgeRules[index]) {
-            settings.translatePurgeRules[index].end = String($(this).val());
-            saveSettingsDebounced();
-        }
-    });
-
-    $list.on('click', '.dc-del-purge', function () {
-        const index = Number($(this).closest('.dc-purge-item').attr('data-index'));
-        if (settings.translatePurgeRules.length <= 1) {
-            settings.translatePurgeRules = [{ start: '', end: '' }];
-            renderTranslatePurgeRules();
-            saveSettingsDebounced();
-            return;
-        }
-        settings.translatePurgeRules.splice(index, 1);
-        saveSettingsDebounced();
-        renderTranslatePurgeRules();
-    });
-
-    $('#decliche_translate_add_purge').on('click', function () {
-        if (!Array.isArray(settings.translatePurgeRules)) settings.translatePurgeRules = [];
-        settings.translatePurgeRules.push({ start: '', end: '' });
-        saveSettingsDebounced();
-        renderTranslatePurgeRules();
-    });
+    bindPurgeRulesEvents($('#decliche_translate_purge_list'), $('#decliche_translate_add_purge'), 'translatePurgeRules', renderTranslatePurgeRules);
 }
 
 function renderTranslatePresetBar() {

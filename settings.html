@@ -216,17 +216,17 @@
                             <input type="checkbox" id="decliche_purge_enabled">
                             <span class="dc-switch-track"></span>
                             <span class="dc-switch-label">
-                                <b>符号对净化</b>
-                                <small>删除起止符号之间的内容（含符号），如 &lt;!--注释--&gt;。在排除/提取之后执行</small>
+                                <b>内容净化（符号对 / 正则）</b>
+                                <small>删除起止符号之间的内容或匹配正则的片段（如 &lt;!--注释--&gt;、按行排除）。在排除/提取之后执行</small>
                             </span>
                         </label>
                         <div id="decliche_purge_fields" class="dc-purge-container">
                             <div id="decliche_purge_list" class="dc-purge-list"></div>
                             <div id="decliche_add_purge" class="dc-btn dc-btn-ghost dc-btn-sm">
-                                <i class="fa-solid fa-plus"></i> 添加符号对
+                                <i class="fa-solid fa-plus"></i> 添加净化规则
                             </div>
                         </div>
-                        <small class="dc-hint">最小匹配，每个结束符号绑定它前面最近的起始符号。仅影响交给模型的文本，替换仍作用于完整原文。</small>
+                        <small class="dc-hint">符号对模式最小匹配起止符号；正则模式支持 <code>/pattern/flags</code>（例如 <code>/^[ \t]*☆[^\r\n]*(?:\r?\n|$)/gm</code> 整行排除）。仅影响扫描与交给模型的文本，替换仍作用于完整原文。</small>
                     </div>
                 </div>
                 <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="regex">
@@ -620,14 +620,14 @@
                             <input type="checkbox" id="decliche_translate_purge_enabled">
                             <span class="dc-switch-track"></span>
                             <span class="dc-switch-label">
-                                <b>符号对净化</b>
-                                <small>删除起止符号之间的内容（含符号），如 &lt;!--注释--&gt;。在排除/提取之后执行</small>
+                                <b>内容净化（符号对 / 正则）</b>
+                                <small>删除起止符号之间的内容或匹配正则的片段（如 &lt;!--注释--&gt;、按行排除）。在排除/提取之后执行</small>
                             </span>
                         </label>
                         <div id="decliche_translate_purge_fields" class="dc-purge-container">
                             <div id="decliche_translate_purge_list" class="dc-purge-list"></div>
                             <div id="decliche_translate_add_purge" class="dc-btn dc-btn-ghost dc-btn-sm">
-                                <i class="fa-solid fa-plus"></i> 添加符号对
+                                <i class="fa-solid fa-plus"></i> 添加净化规则
                             </div>
                         </div>
                         <div class="dc-field">
@@ -738,16 +738,29 @@
     </div>
 </template>
 
-<!-- 单条符号对模板 -->
+<!-- 单条净化规则模板（符号对 / 正则） -->
 <template id="decliche_purge_item_tpl">
     <div class="dc-purge-item">
-        <div class="dc-field dc-grow">
-            <label>起始符号</label>
-            <input type="text" class="text_pole dc-purge-start" placeholder="例如：&lt;!--">
+        <div class="dc-field dc-purge-mode-field">
+            <label>模式</label>
+            <select class="text_pole dc-purge-mode">
+                <option value="pair">符号对</option>
+                <option value="regex">正则</option>
+            </select>
         </div>
-        <div class="dc-field dc-grow">
-            <label>结束符号</label>
-            <input type="text" class="text_pole dc-purge-end" placeholder="例如：--&gt;">
+        <div class="dc-purge-pair-fields dc-grow">
+            <div class="dc-field dc-grow">
+                <label>起始符号</label>
+                <input type="text" class="text_pole dc-purge-start" placeholder="例如：&lt;!--">
+            </div>
+            <div class="dc-field dc-grow">
+                <label>结束符号</label>
+                <input type="text" class="text_pole dc-purge-end" placeholder="例如：--&gt;">
+            </div>
+        </div>
+        <div class="dc-field dc-grow dc-purge-regex-field dc-hidden">
+            <label>排除正则 <small>(支持 /pattern/flags)</small></label>
+            <input type="text" class="text_pole dc-purge-pattern" placeholder="例如：/^[ \t]*☆[^\r\n]*(?:\r?\n|$)/gm">
         </div>
         <div class="dc-mini-btn dc-del-purge" title="删除">
             <i class="fa-solid fa-xmark"></i>

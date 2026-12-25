@@ -329,7 +329,7 @@
     align-self: flex-start;
 }
 
-/* ---------- 符号对净化 ---------- */
+/* ---------- 内容净化（符号对 / 正则） ---------- */
 #decliche_settings .dc-purge-container {
     display: flex;
     flex-direction: column;
@@ -345,7 +345,33 @@
 #decliche_settings .dc-purge-item {
     display: flex;
     align-items: flex-end;
-    gap: 8px;
+    gap: 6px;
+}
+
+#decliche_settings .dc-purge-mode-field {
+    flex: 0 0 78px;
+    width: 78px;
+}
+
+#decliche_settings .dc-purge-pair-fields {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    min-width: 0;
+}
+
+#decliche_settings .dc-purge-regex-field {
+    min-width: 0;
+}
+
+#decliche_settings .dc-purge-pattern {
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.85em;
+}
+
+#decliche_settings .dc-input-invalid {
+    border-color: var(--fullred, #c0392b) !important;
+    box-shadow: 0 0 0 1px rgba(192, 57, 43, 0.35);
 }
 
 #decliche_settings .dc-del-purge {
