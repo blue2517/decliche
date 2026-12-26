@@ -457,7 +457,7 @@
                 <div class="dc-card dc-collapsible-card dc-card-collapsed" data-card-id="translate_insert">
                     <div class="dc-card-head">
                         <div class="dc-card-head-left">
-                            <div class="dc-card-title"><i class="fa-solid fa-code-merge"></i> 译文插入设置</div>
+                            <div class="dc-card-title"><i class="fa-solid fa-code-merge"></i> 译文插入与清洗设置</div>
                         </div>
                         <span class="dc-title-actions">
                             <span class="dc-help" title="将翻译结果插入到消息原文中（不替换原文）。&#10;若未找到指定锚点，扩展会跳过插入、保留翻译结果并在消息栏显示「重新插入译文」按钮，手动补全标签后点击即可直接写入。">
@@ -488,6 +488,12 @@
                             <input type="text" id="decliche_translate_wrap_tag" class="text_pole"
                                 placeholder="例如：zh（将插入 &lt;zh&gt;...&lt;/zh&gt;）">
                             <small class="dc-hint">填标签名（如 <code>zh</code>）。带包裹标签时：重译会自动原地覆盖旧译文；去八股面板把提取标签设为 <code>zh</code> 即可只检只改译文。</small>
+                        </div>
+                        <div class="dc-field">
+                            <label>输出剥离标签 <small>(可选，逗号/空格分隔，默认始终剥离 think / thinking)</small></label>
+                            <input type="text" id="decliche_translate_strip_tags" class="text_pole"
+                                placeholder="例如：draft, critique, literary_intent, thought">
+                            <small class="dc-hint">填标签名（如 <code>draft, review</code>），翻译模型输出里这些标签的闭合块会在插入前自动剥离；内置默认剥离 <code>think</code> / <code>thinking</code>，无需重复填写。</small>
                         </div>
                     </div>
                 </div>
@@ -700,7 +706,7 @@
                             </div>
                         </div>
                         <div id="decliche_translate_prompt_list" class="dc-prompt-list"></div>
-                        <small class="dc-hint">至少有一条消息须包含 <code>{{mes}}</code>。支持 <code>{{prev_mes}}</code>（前文译文）与 <code>{{decliche_words}}</code>（近期八股/重复词提醒）。输出中的 <code>&lt;think&gt;</code> / <code>&lt;thinking&gt;</code> 会自动剥离。</small>
+                        <small class="dc-hint">至少有一条消息须包含 <code>{{mes}}</code>。支持 <code>{{prev_mes}}</code>（前文译文）与 <code>{{decliche_words}}</code>（近期八股/重复词提醒）。输出中的 <code>&lt;think&gt;</code> / <code>&lt;thinking&gt;</code> 及「译文插入与清洗设置」里配置的输出剥离标签会自动剥离。</small>
                     </div>
                 </div>
             </div>

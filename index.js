@@ -234,6 +234,7 @@ const defaultSettings = {
     translateInsertPosition: 'after', // 'after' | 'before' | 'end'
     translateInsertAnchor: '</story>',
     translateWrapTag: 'zh',
+    translateStripTags: '',
     translatePrevMesRounds: 1,
     translatePrompts: structuredClone(DEFAULT_TRANSLATE_PROMPTS),
     translatePresets: [],
@@ -258,7 +259,7 @@ const CONFIG_KEYS = [
     'translateTemperature', 'translateTopP', 'translateMaxTokens',
     'translateExtractEnabled', 'translateExtractTags', 'translateExcludeEnabled', 'translateExcludeTags',
     'translatePurgeEnabled', 'translatePurgeRules',
-    'translateInsertPosition', 'translateInsertAnchor', 'translateWrapTag',
+    'translateInsertPosition', 'translateInsertAnchor', 'translateWrapTag', 'translateStripTags',
     'translatePrevMesRounds', 'translatePrompts',
     'translatePresets', 'translateActivePresetId', 'translatePresetSyncReasoning',
 ];
@@ -414,6 +415,7 @@ function getSettings() {
     }
     if (typeof s.translateInsertAnchor !== 'string') s.translateInsertAnchor = '</story>';
     if (typeof s.translateWrapTag !== 'string') s.translateWrapTag = 'zh';
+    if (typeof s.translateStripTags !== 'string') s.translateStripTags = '';
     {
         const rawTrPrev = Number(s.translatePrevMesRounds);
         s.translatePrevMesRounds = Number.isInteger(rawTrPrev) && rawTrPrev >= 0 ? Math.min(rawTrPrev, 20) : 1;
@@ -687,6 +689,7 @@ function applyImportedConfig(settings, raw) {
         translateInsertPosition: (v) => (['after', 'before', 'end'].includes(v) ? v : 'after'),
         translateInsertAnchor: (v) => String(v ?? '</story>'),
         translateWrapTag: (v) => String(v ?? ''),
+        translateStripTags: (v) => String(v ?? ''),
         translatePrevMesRounds: (v) => {
             const n = Number(v);
             return Number.isInteger(n) && n >= 0 ? Math.min(n, 20) : 1;
@@ -806,23 +809,247 @@ function removePairedSpans(text, openSource, closeSource, flags = 'gi') {
     return out;
 }
 
-// 从模型输出中抽取 <think> / <thinking> 思考内容（仅用于展示，不参与替换）。
-function extractThink(response) {
-    if (!response || typeof response !== 'string') return '';
-    const thinkSpans = findPairedSpans(response, '<think(?=[\\s>])[^>]*>', '<\\/think>', 'gi');
-    const thinkingSpans = findPairedSpans(response, '<thinking(?=[\\s>])[^>]*>', '<\\/thinking>', 'gi');
-    const allSpans = [...thinkSpans, ...thinkingSpans].sort((a, b) => a.start - b.start || b.end - a.end);
-    if (allSpans.length === 0) return '';
-    // 去重嵌套区间，只保留外层
-    const topSpans = [];
-    let maxEnd = -1;
-    for (const s of allSpans) {
-        if (s.start >= maxEnd) {
-            topSpans.push(s);
-            maxEnd = s.end;
+const BUILTIN_THINK_TAGS = ['thinking', 'think'];
+
+function resolveStripTagList(extraTags = '') {
+    const result = [...BUILTIN_THINK_TAGS];
+    const seen = new Set(result.map((t) => t.toLowerCase()));
+    const extras = Array.isArray(extraTags)
+        ? extraTags
+        : String(extraTags || '').split(/[\s,，、]+/);
+    for (const rawTag of extras) {
+        const clean = normalizeWrapTagName(String(rawTag || '')).replace(/^\/+|\/+$/g, '').trim();
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        result.push(clean);
+    }
+    return result;
+}
+
+function tokenizeTagOccurrences(text, tag) {
+    if (!text || !tag) return [];
+    const esc = escapeRegex(tag);
+    const re = new RegExp(`(<${esc}(?=[\\s>])[^>]*>)|(<\\/${esc}\\s*>)`, 'gi');
+    const tokens = [];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+        if (m[0].length === 0) {
+            re.lastIndex += 1;
+            continue;
+        }
+        const start = m.index;
+        const end = m.index + m[0].length;
+        const lineStart = text.lastIndexOf('\n', start - 1);
+        const lineEndRaw = text.indexOf('\n', end);
+        const lineEnd = lineEndRaw === -1 ? text.length : lineEndRaw;
+        const atLineStart = text.slice(lineStart + 1, start).trim() === '';
+        const atLineEnd = text.slice(end, lineEnd).trim() === '';
+        tokens.push({
+            type: m[1] !== undefined ? 'open' : 'close',
+            start,
+            end,
+            atLineStart,
+            atLineEnd,
+            isStandalone: atLineStart && atLineEnd,
+        });
+    }
+    return tokens;
+}
+
+// 面向思考/草稿等块级标签的容错区间查找：
+// 1. 块内若误将字面量 </tag> 写进正文行中（例如“不要漏到 </think> 外面去”），
+//    会继续延伸至下一个真正块级 <tag>（或文本末尾）前的最后一个 </tag>，避免提前截断。
+// 2. 块内若误将字面量 <tag> 写进正文行中，不会因嵌套栈错乱导致无法闭合。
+// 3. prefill 缺失开头 <tag> 的孤立 </tag> 仅允许匹配全文第一个 <tag> 之前的前缀，
+//    绝不跨过前文正文向前吞噬。
+function findBlockTagSpans(text, tag, { includePaired = true, includePrefillOrphan = false, includeUnclosedTail = false } = {}) {
+    const tokens = tokenizeTagOccurrences(text, tag);
+    if (tokens.length === 0) return [];
+
+    const spans = [];
+    const firstOpenIdx = tokens.findIndex((t) => t.type === 'open');
+    const prefillLimit = firstOpenIdx === -1 ? tokens.length : firstOpenIdx;
+
+    if (includePrefillOrphan && prefillLimit > 0) {
+        let lastOrphanClose = null;
+        for (let k = 0; k < prefillLimit; k++) {
+            if (tokens[k].type === 'close') lastOrphanClose = tokens[k];
+        }
+        if (lastOrphanClose) {
+            spans.push({
+                start: 0,
+                innerStart: 0,
+                innerEnd: lastOrphanClose.start,
+                end: lastOrphanClose.end,
+                kind: 'prefill_orphan',
+            });
         }
     }
-    return topSpans.map((s) => response.slice(s.innerStart, s.innerEnd).trim()).filter(Boolean).join('\n\n');
+
+    if (firstOpenIdx === -1) return spans;
+
+    let i = firstOpenIdx;
+    while (i < tokens.length) {
+        if (tokens[i].type !== 'open') {
+            i++;
+            continue;
+        }
+        const openTok = tokens[i];
+        let lastCloseIdx = -1;
+        let lastStandaloneCloseIdx = -1;
+        let restartedAt = -1;
+
+        for (let j = i + 1; j < tokens.length; j++) {
+            const tok = tokens[j];
+            if (tok.type === 'close') {
+                lastCloseIdx = j;
+                if (tok.isStandalone || tok.atLineStart) {
+                    lastStandaloneCloseIdx = j;
+                }
+                continue;
+            }
+            // tok.type === 'open'
+            if (lastCloseIdx === -1) {
+                // 若前一个开标签只是行中提及，而现在遇到了真正的行首开标签，放弃行中假开标签并从此处重启
+                if (!openTok.atLineStart && tok.atLineStart) {
+                    restartedAt = j;
+                    break;
+                }
+                // 否则视为思考块内提到的字面量 <tag>，忽略继续找闭合
+                continue;
+            }
+            if (tok.atLineStart) {
+                // 已经闭合过，且遇到行首新的 <tag>：确认为下一段新块
+                break;
+            }
+            // 已见过闭合，但这个 <tag> 位于行中：
+            // 若当前块是独立行开启、此前只见过行中闭合，且后方在下一个行首 <tag> 之前仍有独立行闭合，
+            // 说明前面的行中 </tag> 与当前行中 <tag> 均为思考内部字面量提及，继续往后合并。
+            if (openTok.isStandalone && lastStandaloneCloseIdx === -1) {
+                let hasLaterStandaloneClose = false;
+                for (let k = j + 1; k < tokens.length; k++) {
+                    if (tokens[k].type === 'open' && tokens[k].atLineStart) break;
+                    if (tokens[k].type === 'close' && (tokens[k].isStandalone || tokens[k].atLineStart)) {
+                        hasLaterStandaloneClose = true;
+                        break;
+                    }
+                }
+                if (hasLaterStandaloneClose) continue;
+            }
+            break;
+        }
+
+        if (restartedAt !== -1) {
+            i = restartedAt;
+            continue;
+        }
+
+        if (lastCloseIdx !== -1) {
+            if (includePaired) {
+                spans.push({
+                    start: openTok.start,
+                    innerStart: openTok.end,
+                    innerEnd: tokens[lastCloseIdx].start,
+                    end: tokens[lastCloseIdx].end,
+                    kind: 'paired',
+                });
+            }
+            i = lastCloseIdx + 1;
+        } else {
+            if (includeUnclosedTail && (openTok.atLineStart || openTok.start === 0)) {
+                spans.push({
+                    start: openTok.start,
+                    innerStart: openTok.end,
+                    innerEnd: text.length,
+                    end: text.length,
+                    kind: 'unclosed_tail',
+                });
+            }
+            break;
+        }
+    }
+
+    return spans;
+}
+
+function mergeTagSpans(spans) {
+    if (!Array.isArray(spans) || spans.length === 0) return [];
+    const sorted = [...spans].sort((a, b) => a.start - b.start || b.end - a.end);
+    const merged = [{ ...sorted[0] }];
+    for (let i = 1; i < sorted.length; i++) {
+        const prev = merged[merged.length - 1];
+        const cur = sorted[i];
+        if (cur.start <= prev.end) {
+            if (cur.end > prev.end) {
+                prev.end = cur.end;
+                prev.innerEnd = cur.innerEnd;
+            }
+        } else {
+            merged.push({ ...cur });
+        }
+    }
+    return merged;
+}
+
+function collectStripTagSpans(raw, extraTags = '') {
+    if (!raw || typeof raw !== 'string') return [];
+    const tags = resolveStripTagList(extraTags);
+
+    // 1) 先汇总所有标签的正常闭合块，避免某标签块内提及另一标签字面量时触发误删
+    const pairedSpans = [];
+    for (const tag of tags) {
+        pairedSpans.push(...findBlockTagSpans(raw, tag, { includePaired: true }));
+    }
+    const mergedPaired = mergeTagSpans(pairedSpans);
+
+    const extraSpans = [];
+    // 2) Prefill 兜底：仅作用于全文第一个已配对块之前的前缀
+    const firstPairedStart = mergedPaired.length > 0 ? mergedPaired[0].start : raw.length;
+    if (firstPairedStart > 0) {
+        const prefix = raw.slice(0, firstPairedStart);
+        for (const tag of tags) {
+            extraSpans.push(...findBlockTagSpans(prefix, tag, {
+                includePaired: false,
+                includePrefillOrphan: true,
+            }));
+        }
+    }
+
+    // 3) 未闭合尾部兜底：仅检查最后一个已配对块之后的行首/段首开标签
+    const lastPairedEnd = mergedPaired.length > 0 ? mergedPaired[mergedPaired.length - 1].end : 0;
+    if (lastPairedEnd < raw.length) {
+        const tail = raw.slice(lastPairedEnd);
+        for (const tag of tags) {
+            const unclosed = findBlockTagSpans(tail, tag, {
+                includePaired: false,
+                includeUnclosedTail: true,
+            });
+            for (const s of unclosed) {
+                extraSpans.push({
+                    ...s,
+                    start: s.start + lastPairedEnd,
+                    innerStart: s.innerStart + lastPairedEnd,
+                    innerEnd: s.innerEnd + lastPairedEnd,
+                    end: s.end + lastPairedEnd,
+                });
+            }
+        }
+    }
+
+    return mergeTagSpans([...mergedPaired, ...extraSpans]);
+}
+
+// 从模型输出中抽取 <think> / <thinking>（及可选自定义剥离标签）内容（仅用于控制台展示，不参与替换）。
+function extractThink(response, extraTags = '') {
+    if (!response || typeof response !== 'string') return '';
+    const spans = collectStripTagSpans(response, extraTags);
+    if (spans.length === 0) return '';
+    return spans
+        .map((s) => response.slice(s.innerStart, s.innerEnd).trim())
+        .filter(Boolean)
+        .join('\n\n');
 }
 
 function parseEditBlocks(response) {
@@ -3173,20 +3400,22 @@ function buildDeclicheWordsForTranslate(chat, currentMessageId, settings) {
     return buildDeclicheWordsMacroContent(historySlice, effectiveSettings).text;
 }
 
-function stripThinkingBlocks(raw) {
+function stripThinkingBlocks(raw, extraTags = '') {
     if (!raw || typeof raw !== 'string') return '';
-    let out = raw;
-    for (const tag of ['thinking', 'think']) {
-        out = removePairedSpans(out, `<${tag}(?=[\\s>])[^>]*>`, `<\\/${tag}>`, 'gi');
-        // 兜底清除未闭合的孤立开/闭思考标签
-        out = out.replace(new RegExp(`<${tag}(?=[\\s>])[^>]*>[\\s\\S]*$`, 'gi'), '');
-        out = out.replace(new RegExp(`^[\\s\\S]*?<\\/${tag}>`, 'gi'), '');
+    const spans = collectStripTagSpans(raw, extraTags);
+    if (spans.length === 0) return raw.replace(/\n{3,}/g, '\n\n').trim();
+    let out = '';
+    let last = 0;
+    for (const s of spans) {
+        out += raw.slice(last, s.start);
+        last = s.end;
     }
+    out += raw.slice(last);
     return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function cleanTranslationOutput(response, wrapTag) {
-    let text = stripThinkingBlocks(response);
+function cleanTranslationOutput(response, wrapTag, extraStripTags = '') {
+    let text = stripThinkingBlocks(response, extraStripTags);
     if (!text) return '';
     const cleanTag = normalizeWrapTagName(wrapTag);
     if (cleanTag) {
@@ -3412,11 +3641,11 @@ async function translateMessageInner(messageId, options = {}) {
         return { status: 'error' };
     }
 
-    const think = extractThink(response);
-    const cleanedBody = cleanTranslationOutput(response, settings.translateWrapTag);
+    const think = extractThink(response, settings.translateStripTags);
+    const cleanedBody = cleanTranslationOutput(response, settings.translateWrapTag, settings.translateStripTags);
 
     console.groupCollapsed(`${LOG} 消息 #${messageId} 自动翻译结果`);
-    if (think) console.log('%c思维链 <think>:', 'color:#888', `\n${think}`);
+    if (think) console.log('%c思维链/剥离标签内容:', 'color:#888', `\n${think}`);
     if (reasoning) console.log('%c思维链 (reasoning):', 'color:#888', `\n${reasoning}`);
     console.log('提取待译原文长度:', sourceText.length, '译文长度:', cleanedBody.length);
     console.log('清洗后译文:', cleanedBody);
@@ -5901,6 +6130,7 @@ function loadSettingsUI() {
     $('#decliche_translate_insert_anchor').val(settings.translateInsertAnchor ?? '</story>');
     $('#decliche_translate_anchor_field').toggleClass('dc-hidden', settings.translateInsertPosition === 'end');
     $('#decliche_translate_wrap_tag').val(settings.translateWrapTag ?? 'zh');
+    $('#decliche_translate_strip_tags').val(settings.translateStripTags ?? '');
     $('#decliche_translate_prev_mes_rounds').val(settings.translatePrevMesRounds ?? 1);
     renderPurgeRules();
     renderTranslatePurgeRules();
@@ -6317,6 +6547,11 @@ function bindSettingsEvents() {
 
     $('#decliche_translate_wrap_tag').on('input', function () {
         settings.translateWrapTag = String($(this).val());
+        saveSettingsDebounced();
+    });
+
+    $('#decliche_translate_strip_tags').on('input', function () {
+        settings.translateStripTags = String($(this).val());
         saveSettingsDebounced();
     });
 

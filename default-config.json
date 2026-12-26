@@ -88,6 +88,7 @@
         "translateInsertPosition": "after",
         "translateInsertAnchor": "</story>",
         "translateWrapTag": "zh",
+        "translateStripTags": "",
         "translatePrevMesRounds": 1,
         "translatePrompts": [
             {
